@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MAson
-  version: 0.4.1
+  version: 0.5.0
   summary: A REST API for grandMA3, serving the show over plain HTTP and JSON.
   description: |
     A grandMA3 plugin that serves the show over plain HTTP, so other programs can read it and, once allowed, change it.
@@ -65,6 +65,14 @@ tags:
     description: >-
       Going, pausing and stopping sequences, executors, timecodes and timers, running macros,
       setting faders, the programmer's modes and clearing it. Each needs playback allowed, and runs the command an operator would type.
+  - name: Network
+    description: The Network menu - this station's MA-Net settings, sessions, stations and interfaces. Joining or leaving a session needs creating, updating and deleting allowed.
+  - name: InOut
+    description: The In & Out menu - OSC, PSN, MVR-xchange, and the DMX, MIDI and DC remotes. Every change is read back, and one grandMA3 doesn't take is a 400.
+  - name: DMXProtocols
+    description: The DMX Protocols menu - Art-Net and sACN, their lines and the nodes they've found.
+  - name: Backup
+    description: The Backup menu - the show loaded, autosave, and the show files to save, load and delete.
   - name: Commands
     description: Anything typed on the command line. Needs creating, updating and deleting all allowed.
 
@@ -1560,6 +1568,879 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/NotAllowed' }
 
+  /network:
+    get:
+      tags: [Network]
+      operationId: getNetwork
+      summary: 'The Network menu'
+      description: 'This station''s MA-Net settings, the sessions it can see, the stations in its session, and its own interfaces, as the Network menu shows them.'
+      responses:
+        '200':
+          description: 'Its network'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Network' }
+    patch:
+      tags: [Network]
+      operationId: updateNetwork
+      summary: 'Change its network settings'
+      description: 'Needs updating allowed. Changing `session` or `enableNetwork` needs creating and deleting allowed as well: turning the network off leaves the session, and turning it on joins (or makes) the session named in `session`, which can take that session''s show in place of this one. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Network' }
+            example: { enableRemoteHid: false, masterPriority: High }
+      responses:
+        '200':
+          description: 'Its network, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Network' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout:
+    get:
+      tags: [InOut]
+      operationId: getInOut
+      summary: 'The In & Out menu'
+      description: 'Every section of the In & Out menu, its settings and how many it has of each: the lists themselves are each section''s own route.'
+      responses:
+        '200':
+          description: 'Each section'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  osc: { type: object, description: 'OSC''s settings, as [`GET /inout/osc`](#/inout/getosc) has them, with `linesCount`.' }
+                  psn: { type: object, description: 'PSN''s settings, with `systemsCount`.' }
+                  mvrxchange: { $ref: '#/components/schemas/MvrXchange' }
+                  remotes: { type: object, description: 'Each kind of remote''s settings (`dmx`, `midi`, `dc`), with `remotesCount`.' }
+              example: { osc: { enableInput: true, enableOutput: false, interface: '2.1', preferredIp: 192.168.1.1/24, linesCount: 1 }, psn: { enableInput: false, enableOutput: false, interface: '0.0', preferredIp: 10.0.0.0/8, systemsCount: 0 }, mvrxchange: { enabled: false, groupName: Default, interface: '1.1' }, remotes: { dmx: { enabled: true, feedbackInput: false, remotesCount: 15 }, midi: { enabled: true, feedbackInput: true, remotesCount: 1 }, dc: { enabled: false, feedbackInput: false, remotesCount: 0 } } }
+  /inout/osc:
+    get:
+      tags: [InOut]
+      operationId: getOsc
+      summary: 'OSC: settings and lines'
+      description: 'OSC''s settings, and each of its lines: where it sends and listens, and what.'
+      responses:
+        '200':
+          description: 'Its settings and lines'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Osc' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updateOsc
+      summary: 'Change OSC''s settings'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Osc' }
+            example: { enableInput: true }
+      responses:
+        '200':
+          description: 'Its settings and lines, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Osc' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [InOut]
+      operationId: addOscline
+      summary: 'Add a line'
+      description: 'Needs creating allowed. Set as the body says; if grandMA3 won''t take any of it, nothing is added.'
+      requestBody:
+        required: true
+        description: 'What to set on the new line. Anything left out is as grandMA3 makes it.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OscLine' }
+            example: { name: Lighting desk, mode: UDP, destinationIp: 192.168.1.50, port: 8000, send: true }
+      responses:
+        '200':
+          description: 'The new line, with its `no`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OscLine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout/osc/{no}:
+    parameters:
+      - $ref: '#/components/parameters/itemNo'
+    get:
+      tags: [InOut]
+      operationId: getOscline
+      summary: 'One line'
+      description: 'One line, by its `no`.'
+      responses:
+        '200':
+          description: 'The line'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OscLine' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updateOscline
+      summary: 'Change a line'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'What to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OscLine' }
+            example: { name: Lighting desk, mode: UDP, destinationIp: 192.168.1.50, port: 8000, send: true }
+      responses:
+        '200':
+          description: 'The line, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OscLine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [InOut]
+      operationId: deleteOscline
+      summary: 'Delete a line'
+      description: 'Needs deleting allowed. The lines after it move up one.'
+      responses:
+        '200':
+          description: 'What was deleted'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { $ref: '#/components/schemas/OscLine' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout/psn:
+    get:
+      tags: [InOut]
+      operationId: getPsn
+      summary: 'PSN: settings and systems'
+      description: 'PSN''s settings, and the systems it takes tracking from.'
+      responses:
+        '200':
+          description: 'Its settings and systems'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Psn' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updatePsn
+      summary: 'Change PSN''s settings'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Psn' }
+            example: { enableInput: true, interface: '2.1' }
+      responses:
+        '200':
+          description: 'Its settings and systems, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Psn' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [InOut]
+      operationId: addPsnsystem
+      summary: 'Add a system'
+      description: 'Needs creating allowed. Set as the body says; if grandMA3 won''t take any of it, nothing is added.'
+      requestBody:
+        required: true
+        description: 'What to set on the new system. Anything left out is as grandMA3 makes it.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PsnSystem' }
+            example: { name: Stage tracking, multicastIp: 236.10.10.10, port: 56565 }
+      responses:
+        '200':
+          description: 'The new system, with its `no`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PsnSystem' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout/psn/{no}:
+    parameters:
+      - $ref: '#/components/parameters/itemNo'
+    get:
+      tags: [InOut]
+      operationId: getPsnsystem
+      summary: 'One system'
+      description: 'One system, by its `no`.'
+      responses:
+        '200':
+          description: 'The system'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PsnSystem' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updatePsnsystem
+      summary: 'Change a system'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'What to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PsnSystem' }
+            example: { name: Stage tracking, multicastIp: 236.10.10.10, port: 56565 }
+      responses:
+        '200':
+          description: 'The system, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PsnSystem' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [InOut]
+      operationId: deletePsnsystem
+      summary: 'Delete a system'
+      description: 'Needs deleting allowed. The systems after it move up one.'
+      responses:
+        '200':
+          description: 'What was deleted'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { $ref: '#/components/schemas/PsnSystem' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout/mvrxchange:
+    get:
+      tags: [InOut]
+      operationId: getMvrXchange
+      summary: 'MVR-xchange: settings and nothing more'
+      description: 'MVR-xchange''s settings.'
+      responses:
+        '200':
+          description: 'Its settings and nothing more'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MvrXchange' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updateMvrXchange
+      summary: 'Change MVR-xchange''s settings'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MvrXchange' }
+            example: { enabled: true, groupName: Lighting }
+      responses:
+        '200':
+          description: 'Its settings and nothing more, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MvrXchange' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout/remotes:
+    get:
+      tags: [InOut]
+      operationId: listRemotes
+      summary: 'Every remote'
+      description: 'The DMX, MIDI and DC remotes, each kind''s settings and remotes.'
+      responses:
+        '200':
+          description: 'Each kind'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dmx: { $ref: '#/components/schemas/Remotes' }
+                  midi: { $ref: '#/components/schemas/Remotes' }
+                  dc: { $ref: '#/components/schemas/Remotes' }
+  /inout/remotes/{kind}:
+    parameters:
+      - $ref: '#/components/parameters/remoteKind'
+    get:
+      tags: [InOut]
+      operationId: getRemotes
+      summary: 'One kind of remote: settings and remotes'
+      description: 'One kind of remote: `dmx`, `midi` or `dc`, its settings and remotes.'
+      responses:
+        '200':
+          description: 'Its settings and remotes'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Remotes' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updateRemotes
+      summary: 'Change One kind of remote''s settings'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Remotes' }
+            example: { enabled: true }
+      responses:
+        '200':
+          description: 'Its settings and remotes, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Remotes' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [InOut]
+      operationId: addRemote
+      summary: 'Add a remote'
+      description: 'Needs creating allowed. Set as the body says; if grandMA3 won''t take any of it, nothing is added.'
+      requestBody:
+        required: true
+        description: 'What to set on the new remote. Anything left out is as grandMA3 makes it.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Remote' }
+            example: { name: House lights, target: Master 2.1, address: '10.001', fader: Master }
+      responses:
+        '200':
+          description: 'The new remote, with its `no`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Remote' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /inout/remotes/{kind}/{no}:
+    parameters:
+      - $ref: '#/components/parameters/remoteKind'
+      - $ref: '#/components/parameters/itemNo'
+    get:
+      tags: [InOut]
+      operationId: getRemote
+      summary: 'One remote'
+      description: 'One remote, by its `no`.'
+      responses:
+        '200':
+          description: 'The remote'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Remote' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [InOut]
+      operationId: updateRemote
+      summary: 'Change a remote'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'What to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Remote' }
+            example: { name: House lights, target: Master 2.1, address: '10.001', fader: Master }
+      responses:
+        '200':
+          description: 'The remote, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Remote' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [InOut]
+      operationId: deleteRemote
+      summary: 'Delete a remote'
+      description: 'Needs deleting allowed. The remotes after it move up one.'
+      responses:
+        '200':
+          description: 'What was deleted'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { $ref: '#/components/schemas/Remote' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /dmxprotocols:
+    get:
+      tags: [DMXProtocols]
+      operationId: listDmxProtocols
+      summary: 'The DMX Protocols menu'
+      description: 'Art-Net and sACN: each one''s settings, and how many lines and nodes it has.'
+      responses:
+        '200':
+          description: 'Both'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artnet: { type: object, description: 'Art-Net''s settings, as [`GET /dmxprotocols/artnet`](#/dmxprotocols/getartnet) has them, with `lineCount` and `nodeCount` in place of its lists.' }
+                  sacn: { type: object, description: 'sACN''s settings, with `lineCount` and `nodeCount`.' }
+              example: { artnet: { enableInput: false, enableOutput: true, interface: '2.1', preferredIp: 2.0.0.101/8, setupMode: false, outputDelay: None, broadcastThreshold: Default(5), artPollRate: 3, lineCount: 1, nodeCount: 0 }, sacn: { enableInput: false, enableOutput: true, interface: '2.1', preferredIp: 192.168.1.11/24, setupMode: false, outputDelay: None, dataValid: true, lineCount: 2, nodeCount: 0 } }
+  /dmxprotocols/artnet:
+    get:
+      tags: [DMXProtocols]
+      operationId: getArtNet
+      summary: 'Art-Net: settings and lines'
+      description: 'Art-Net''s settings, its lines, and the nodes it has found.'
+      responses:
+        '200':
+          description: 'Its settings and lines'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArtNet' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [DMXProtocols]
+      operationId: updateArtNet
+      summary: 'Change Art-Net''s settings'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ArtNet' }
+            example: { enableOutput: true, interface: '2.1' }
+      responses:
+        '200':
+          description: 'Its settings and lines, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArtNet' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [DMXProtocols]
+      operationId: addArtNetline
+      summary: 'Add a line'
+      description: 'Needs creating allowed. Set as the body says; if grandMA3 won''t take any of it, nothing is added.'
+      requestBody:
+        required: true
+        description: 'What to set on the new line. Anything left out is as grandMA3 makes it.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ArtNetLine' }
+            example: { localUniverse: 1, amount: 4, subNet: 0, universe: 0, mode: Output Broadcast, enabled: true }
+      responses:
+        '200':
+          description: 'The new line, with its `no`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArtNetLine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /dmxprotocols/artnet/{no}:
+    parameters:
+      - $ref: '#/components/parameters/itemNo'
+    get:
+      tags: [DMXProtocols]
+      operationId: getArtNetline
+      summary: 'One line'
+      description: 'One line, by its `no`.'
+      responses:
+        '200':
+          description: 'The line'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArtNetLine' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [DMXProtocols]
+      operationId: updateArtNetline
+      summary: 'Change a line'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'What to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ArtNetLine' }
+            example: { localUniverse: 1, amount: 4, subNet: 0, universe: 0, mode: Output Broadcast, enabled: true }
+      responses:
+        '200':
+          description: 'The line, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArtNetLine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [DMXProtocols]
+      operationId: deleteArtNetline
+      summary: 'Delete a line'
+      description: 'Needs deleting allowed. The lines after it move up one.'
+      responses:
+        '200':
+          description: 'What was deleted'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { $ref: '#/components/schemas/ArtNetLine' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /dmxprotocols/artnet/nodes:
+    delete:
+      tags: [DMXProtocols]
+      operationId: forgetArtNetNodes
+      summary: 'Forget the nodes it has found'
+      description: 'Needs deleting allowed. As the menu''s Delete All Nodes: they''re found again as they answer.'
+      responses:
+        '200':
+          description: 'How many were forgotten'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: integer, description: 'How many nodes were forgotten.', example: 2 }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /dmxprotocols/sacn:
+    get:
+      tags: [DMXProtocols]
+      operationId: getSacn
+      summary: 'sACN: settings and lines'
+      description: 'sACN''s settings, its lines, and the nodes it has found.'
+      responses:
+        '200':
+          description: 'Its settings and lines'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sacn' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [DMXProtocols]
+      operationId: updateSacn
+      summary: 'Change sACN''s settings'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'The settings to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Sacn' }
+            example: { enableOutput: true, interface: '2.1' }
+      responses:
+        '200':
+          description: 'Its settings and lines, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sacn' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [DMXProtocols]
+      operationId: addSacnline
+      summary: 'Add a line'
+      description: 'Needs creating allowed. Set as the body says; if grandMA3 won''t take any of it, nothing is added.'
+      requestBody:
+        required: true
+        description: 'What to set on the new line. Anything left out is as grandMA3 makes it.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SacnLine' }
+            example: { localUniverse: 1, amount: 4, sacnUniverse: 1, mode: Output Multicast, enabled: true }
+      responses:
+        '200':
+          description: 'The new line, with its `no`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SacnLine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /dmxprotocols/sacn/{no}:
+    parameters:
+      - $ref: '#/components/parameters/itemNo'
+    get:
+      tags: [DMXProtocols]
+      operationId: getSacnline
+      summary: 'One line'
+      description: 'One line, by its `no`.'
+      responses:
+        '200':
+          description: 'The line'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SacnLine' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [DMXProtocols]
+      operationId: updateSacnline
+      summary: 'Change a line'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'What to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SacnLine' }
+            example: { localUniverse: 1, amount: 4, sacnUniverse: 1, mode: Output Multicast, enabled: true }
+      responses:
+        '200':
+          description: 'The line, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SacnLine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [DMXProtocols]
+      operationId: deleteSacnline
+      summary: 'Delete a line'
+      description: 'Needs deleting allowed. The lines after it move up one.'
+      responses:
+        '200':
+          description: 'What was deleted'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { $ref: '#/components/schemas/SacnLine' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /dmxprotocols/sacn/nodes:
+    delete:
+      tags: [DMXProtocols]
+      operationId: forgetSacnNodes
+      summary: 'Forget the nodes it has found'
+      description: 'Needs deleting allowed. As the menu''s Delete All Nodes: they''re found again as they answer.'
+      responses:
+        '200':
+          description: 'How many were forgotten'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: integer, description: 'How many nodes were forgotten.', example: 2 }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /backup:
+    get:
+      tags: [Backup]
+      operationId: getBackup
+      summary: 'The Backup menu'
+      description: 'The show loaded, its description, autosave, and the drives show files can be on.'
+      responses:
+        '200':
+          description: 'The show and autosave'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Backup' }
+    patch:
+      tags: [Backup]
+      operationId: updateBackup
+      summary: 'Change its description or autosave'
+      description: 'Needs updating allowed. Only what''s given changes; a field it hasn''t got, or a value grandMA3 won''t take, changes nothing and is a 400.'
+      requestBody:
+        required: true
+        description: 'What to change.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Backup' }
+            example: { description: Arena version, autosaveInterval: 30 Minutes }
+      responses:
+        '200':
+          description: 'The show and autosave, changed'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Backup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+  /backup/shows:
+    get:
+      tags: [Backup]
+      operationId: listShowFiles
+      summary: 'Show files'
+      description: 'The show files in a folder, on the drive selected in grandMA3 unless another is asked for.'
+      parameters:
+        - name: folder
+          in: query
+          description: 'Which of the menu''s folders: `shows` unless given.'
+          schema: { type: string, enum: [shows, backups, demoshows, templates], default: shows }
+          example: backups
+        - name: drive
+          in: query
+          description: 'A drive''s `no`, as [`GET /backup`](#/backup/getbackup) lists them: the one selected in grandMA3 unless given.'
+          schema: { type: integer }
+          example: 2
+      responses:
+        '200':
+          description: 'The folder and its show files'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folder: { type: string, description: 'Which folder, as asked.', example: shows }
+                  drive:
+                    type: object
+                    description: 'The drive it''s on.'
+                    properties:
+                      no: { type: integer, description: 'Its number.', example: 1 }
+                      name: { type: string, description: 'Its name.', example: Internal }
+                  path: { type: string, description: 'Where the folder is.', example: /home/user/gma3_2.3.2/shared/shows }
+                  shows:
+                    type: array
+                    description: 'Its show files, by name.'
+                    items: { $ref: '#/components/schemas/ShowFile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Backup]
+      operationId: saveShow
+      summary: 'Save the show'
+      description: 'Needs creating allowed. With no body, saves it as it is; with a `name`, saves it as that, which becomes the show loaded, as Save As does. A show file of that name is written over, without asking: grandMA3 would ask, which a request can''t answer.'
+      requestBody:
+        description: 'The name to save it as, if not its own.'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: 'Its new name, without `.show`: no quotes, slashes or a dot first.', example: 'Summer Tour v2' }
+            example: { name: Summer Tour v2 }
+      responses:
+        '200':
+          description: 'Saved'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  command: { type: string, description: 'The command it ran.', example: 'SaveShow "Summer Tour v2" /NoConfirm' }
+                  result: { type: string, description: 'What grandMA3 answered.', example: OK }
+                  show: { type: string, description: 'The show loaded now.', example: 'Summer Tour v2' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+  /backup/shows/{name}:
+    parameters:
+      - $ref: '#/components/parameters/showName'
+      - $ref: '#/components/parameters/showFolder'
+    delete:
+      tags: [Backup]
+      operationId: deleteShowFile
+      summary: 'Delete a show file'
+      description: 'Needs deleting allowed. The show loaded can''t be: save it under another name first.'
+      responses:
+        '200':
+          description: 'What was deleted'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: string, description: 'The show deleted.', example: 'Winter Tour' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /backup/shows/{name}/load:
+    parameters:
+      - $ref: '#/components/parameters/showName'
+      - $ref: '#/components/parameters/showFolder'
+    post:
+      tags: [Backup]
+      operationId: loadShow
+      summary: 'Load a show'
+      description: 'Needs creating, updating and deleting allowed: it puts another show in place of this one. This show is saved first, as the menu''s Save would, unless `save` is false. Answered before it loads: MAson stops with this show, and has to be started again in the new one (if it''s in it).'
+      requestBody:
+        description: 'Whether to save this show first, and what else to load.'
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShowChange' }
+            example: { save: true, with: [outputStations] }
+      responses:
+        '200':
+          description: 'Loading'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  command: { type: string, description: 'The command it ran.', example: 'SaveShow "Summer Tour v2" /NoConfirm' }
+                  saved: { type: boolean, description: 'Whether this show was saved first.', example: true }
+                  loading: { type: string, description: 'The show it is loading.', example: 'Winter Tour' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /backup/newshow:
+    post:
+      tags: [Backup]
+      operationId: newShow
+      summary: 'Make a new show'
+      description: 'Needs creating, updating and deleting allowed: an empty show takes this one''s place. This show is saved first unless `save` is false. Answered before it''s made: MAson stops with this show, and a new show has no plugins.'
+      requestBody:
+        required: true
+        description: 'Its name, and whether to save this show first.'
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ShowChange'
+                - type: object
+                  required: [name]
+                  properties:
+                    name: { type: string, description: 'Its name: no quotes, slashes or a dot first.', example: 'Autumn Tour' }
+            example: { name: Autumn Tour, save: true }
+      responses:
+        '200':
+          description: 'Making it'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  command: { type: string, description: 'The command it ran.', example: 'SaveShow "Summer Tour v2" /NoConfirm' }
+                  saved: { type: boolean, description: 'Whether this show was saved first.', example: true }
+                  creating: { type: string, description: 'The show it is making.', example: 'Autumn Tour' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/NotAllowed' }
+
 components:
   parameters:
     no:
@@ -1634,6 +2515,34 @@ components:
       description: 'The cue''s number.'
       schema: { type: number }
       example: 1.5
+
+    itemNo:
+      name: no
+      in: path
+      required: true
+      description: 'Its `no`: its number in the list, from 1.'
+      schema: { type: integer }
+      example: 2
+    remoteKind:
+      name: kind
+      in: path
+      required: true
+      description: 'Which remotes: `dmx`, `midi` or `dc`.'
+      schema: { type: string, enum: [dmx, midi, dc] }
+      example: dmx
+    showName:
+      name: name
+      in: path
+      required: true
+      description: 'The show''s name, without `.show`, as [`GET /backup/shows`](#/backup/listshowfiles) gives it.'
+      schema: { type: string }
+      example: Winter Tour
+    showFolder:
+      name: folder
+      in: query
+      description: 'Which of the menu''s folders it''s in: `shows` unless given.'
+      schema: { type: string, enum: [shows, backups, demoshows, templates], default: shows }
+      example: shows
 
   requestBodies:
     Fader:
@@ -2895,3 +3804,326 @@ components:
               a: { type: integer, description: 'Amber''s channel, if it has one.', example: 12 }
               grid: { $ref: '#/components/schemas/Vector', description: 'Its place in the grid.' }
               position: { $ref: '#/components/schemas/Vector', description: 'Where it is in the fixture, in metres.' }
+    Target:
+      type: object
+      description: 'Another object, as a remote or line refers to it.'
+      properties:
+        class: { type: string, description: 'What it is, as grandMA3 names it.', example: 'Sequence' }
+        no: { type: integer, description: 'Its number.', example: 7 }
+        name: { type: string, description: 'Its name.', example: 'Song' }
+        address: { type: string, description: 'Its address on the command line: send this to set it.', example: 'Sequence 7' }
+    Network:
+      type: object
+      description: 'This station''s MA-Net settings, the sessions it can see, the stations and its interfaces.'
+      properties:
+        hostName: { type: string, description: 'This station''s name on the network.', example: 'FOH-MAIN', readOnly: true }
+        session: { type: string, description: 'The session it is in, or joins when the network is turned on. Changing it needs creating, updating and deleting allowed, as joining a session can bring in its show.', example: 'Summer Tour' }
+        location: { type: string, description: 'Where the session is.', example: 'Local', readOnly: true }
+        status: { type: string, description: 'Its part in the session: `Master`, `IdleMaster`, `Slave`, `Standalone` and so on.', example: 'Master', readOnly: true }
+        showFile: { type: string, description: 'The show it has loaded.', example: 'Summer Tour', readOnly: true }
+        ip: { type: string, description: 'Its address on the MA-Net interface.', example: '192.168.1.20', readOnly: true }
+        version: { type: string, description: 'Its grandMA3 version.', example: '2.3.2.0', readOnly: true }
+        interface: { type: string, description: 'The MA-Net interface, as `<interface>.<address>` by place.', example: '2.1' }
+        multicastBase: { type: string, description: 'The multicast base it uses.', example: 'Default' }
+        masterPriority: { type: string, description: 'How readily it becomes the session master.', example: 'Low' }
+        puPriority: { type: string, description: 'Its priority as a processing unit.', example: 'Low' }
+        sessionManager: { type: boolean, description: 'Whether it manages the session.', example: true, readOnly: true }
+        enableNetwork: { type: boolean, description: 'Whether its network is on: off is leaving the session, on is joining or making the one named in `session`. Changing it needs creating, updating and deleting allowed.', example: true }
+        enableRemotes: { type: boolean, description: 'Whether remotes may connect.', example: true }
+        enableInvite: { type: boolean, description: 'Whether other stations may invite it.', example: true }
+        enableSftp: { type: boolean, description: 'Whether its files are open over SFTP.', example: true }
+        enableRemoteHid: { type: boolean, description: 'Whether keyboards and mice of other stations reach it.', example: false }
+        playbackDataMerge: { type: boolean, description: 'Whether running playbacks are merged when it joins.', example: true }
+        sessions:
+          type: array
+          description: 'The sessions it can see.'
+          items:
+            type: object
+            description: 'A session.'
+            properties:
+              no: { type: integer, description: 'Its number.', example: 1, readOnly: true }
+              name: { type: string, description: 'Its name and location.', example: 'Summer Tour@Local', readOnly: true }
+        stations:
+          type: array
+          description: 'Every station in the session, by kind.'
+          items: { $ref: '#/components/schemas/Station' }
+        interfaces:
+          type: array
+          description: 'This station''s own interfaces.'
+          items: { $ref: '#/components/schemas/NetworkInterface' }
+    Station:
+      type: object
+      description: 'A station on the network.'
+      properties:
+        name: { type: string, description: 'Its name.', example: 'FOH-MAIN' }
+        type: { type: string, description: 'What it is: `Console`, `onPC`, `PU`, `NetworkNode` and so on.', example: 'Console' }
+        ip: { type: string, description: 'Its address, when it has one.', example: '192.168.1.20' }
+        session: { type: string, description: 'The session it is in.', example: 'Summer Tour' }
+        location: { type: string, description: 'Where its session is.', example: 'Local' }
+        showFile: { type: string, description: 'The show it has loaded.', example: 'Summer Tour' }
+        status: { type: string, description: 'Its part in the session.', example: 'Master' }
+        masterPriority: { type: string, description: 'How readily it becomes the master.', example: 'Low' }
+        version: { type: string, description: 'Its grandMA3 version.', example: '2.3.2.0' }
+        enabled: { type: boolean, description: 'Whether it is enabled.', example: true }
+        onlineTime: { type: string, description: 'How long it has been online, as grandMA3 shows it.', example: '2:14:07' }
+    NetworkInterface:
+      type: object
+      description: 'One of its interfaces.'
+      properties:
+        name: { type: string, description: 'The interface''s name.', example: 'eth0' }
+        mac: { type: string, description: 'Its MAC address.', example: '00:11:22:33:44:55' }
+        link: { type: boolean, description: 'Whether it has a link.', example: true }
+        dhcp: { type: boolean, description: 'Whether it takes its address by DHCP.', example: false }
+        gateway: { type: string, description: 'Its gateway, if set.', example: '192.168.1.1' }
+        dns: { type: string, description: 'Its DNS server, if set.', example: '192.168.1.1' }
+        speedMbs: { type: number, description: 'Its speed in Mbit/s.', example: 1000 }
+        ips:
+          type: array
+          description: 'Its addresses.'
+          items:
+            type: object
+            description: 'An address.'
+            properties:
+              ip: { type: string, description: 'The address.', example: '192.168.1.20' }
+              mask: { type: string, description: 'Its mask.', example: '255.255.255.0' }
+    Osc:
+      type: object
+      description: 'OSC: its settings and lines.'
+      properties:
+        enableInput: { type: boolean, description: 'Whether OSC input is on.', example: true }
+        enableOutput: { type: boolean, description: 'Whether OSC output is on.', example: false }
+        interface: { type: string, description: 'The interface it uses, as `<interface>.<address>` by place; `0.0` for none.', example: '2.1' }
+        preferredIp: { type: string, description: 'The address it prefers, as grandMA3 works it out.', example: '192.168.1.1/24', readOnly: true }
+        lines:
+          type: array
+          description: 'Its lines, each a connection.'
+          items: { $ref: '#/components/schemas/OscLine' }
+    OscLine:
+      type: object
+      description: 'An OSC line: where it sends and listens, and what.'
+      properties:
+        no: { type: integer, description: 'Its number in the list, from 1: the next one added takes the number after the last.', example: 1, readOnly: true }
+        name: { type: string, description: 'Its name, without the number grandMA3 shows before it.', example: 'Lighting desk' }
+        mode: { type: string, description: '`UDP` or `TCP`.', example: 'UDP' }
+        destinationIp: { type: string, description: 'Where it sends.', example: '192.168.1.50' }
+        port: { type: number, description: 'The port it sends to and listens on.', example: 8000 }
+        prefix: { type: string, description: 'What its addresses start with, if anything.', example: 'gma3' }
+        receive: { type: boolean, description: 'Whether it takes faders and keys in.', example: false }
+        send: { type: boolean, description: 'Whether it sends faders and keys out.', example: true }
+        receiveCommand: { type: boolean, description: 'Whether it takes commands in.', example: false }
+        sendCommand: { type: boolean, description: 'Whether it sends commands out.', example: true }
+        echoInput: { type: boolean, description: 'Whether what comes in is written to the System Monitor.', example: false }
+        echoOutput: { type: boolean, description: 'Whether what goes out is written to the System Monitor.', example: false }
+        dataPool:
+          description: 'The data pool it addresses, if not the one in use. Read as the object; sent as its command-line address (`DataPool 1`), or an empty string for none.'
+          oneOf:
+            - $ref: '#/components/schemas/Target'
+            - { type: string, description: 'Its command-line address, as sent.', example: 'DataPool 1' }
+        page:
+          description: 'The page it addresses, if not the one in use. Read as the object; sent as its command-line address (`Page 1`), or an empty string for none.'
+          oneOf:
+            - $ref: '#/components/schemas/Target'
+            - { type: string, description: 'Its command-line address, as sent.', example: 'Page 1' }
+        fader: { type: string, description: 'The fader it sends and takes.', example: 'Fader' }
+        executorKnob: { type: string, description: 'What an executor knob is.', example: 'Encoder' }
+        key: { type: string, description: 'The key it sends and takes.', example: 'Key' }
+        faderRange: { type: number, description: 'The value a full fader is.', example: 100 }
+        note: { type: string, description: 'Its note, if it has one.', example: 'Spare for the second desk' }
+    Psn:
+      type: object
+      description: 'PSN: its settings and systems.'
+      properties:
+        enableInput: { type: boolean, description: 'Whether PSN input is on.', example: true }
+        enableOutput: { type: boolean, description: 'Whether PSN output is on.', example: false }
+        interface: { type: string, description: 'The interface it uses, as `<interface>.<address>` by place; `0.0` for none.', example: '2.1' }
+        preferredIp: { type: string, description: 'The address it prefers, as grandMA3 works it out.', example: '192.168.1.1/24', readOnly: true }
+        systems:
+          type: array
+          description: 'The PSN systems it takes tracking from.'
+          items: { $ref: '#/components/schemas/PsnSystem' }
+    PsnSystem:
+      type: object
+      description: 'A PSN system.'
+      properties:
+        no: { type: integer, description: 'Its number in the list, from 1: the next one added takes the number after the last.', example: 1, readOnly: true }
+        name: { type: string, description: 'Its name, without the number grandMA3 shows before it.', example: 'Lighting desk' }
+        senderIp: { type: string, description: 'Where its tracking comes from.', example: '10.0.0.40', readOnly: true }
+        multicastIp: { type: string, description: 'The multicast address it listens on.', example: '236.10.10.10' }
+        port: { type: number, description: 'The port it listens on.', example: 56565 }
+        mapX: { type: string, description: 'Which of its axes is grandMA3''s X.', example: 'X' }
+        mapY: { type: string, description: 'Which of its axes is grandMA3''s Y.', example: 'Y' }
+        mapZ: { type: string, description: 'Which of its axes is grandMA3''s Z.', example: 'Z' }
+        invertX: { type: boolean, description: 'Whether X is turned round.', example: false }
+        invertY: { type: boolean, description: 'Whether Y is turned round.', example: false }
+        invertZ: { type: boolean, description: 'Whether Z is turned round.', example: false }
+        mergeMode: { type: string, description: 'How its trackers are merged.', example: 'No MArker' }
+        dmxPriority: { type: string, description: 'Its priority, if set.', example: 'Normal' }
+        note: { type: string, description: 'Its note, if it has one.', example: 'Spare for the second desk' }
+    MvrXchange:
+      type: object
+      description: 'MVR-xchange.'
+      properties:
+        enabled: { type: boolean, description: 'Whether MVR-xchange is on.', example: false }
+        groupName: { type: string, description: 'The MVR-xchange group it is in.', example: 'Default' }
+        interface: { type: string, description: 'The interface it uses, as `<interface>.<address>` by place.', example: '1.1' }
+    Remotes:
+      type: object
+      description: 'One kind of remote: its settings and remotes.'
+      properties:
+        enabled: { type: boolean, description: 'Whether these remotes are on.', example: true }
+        feedbackInput: { type: boolean, description: 'Whether they take feedback in.', example: false }
+        remotes:
+          type: array
+          description: 'Its remotes.'
+          items: { $ref: '#/components/schemas/Remote' }
+    Remote:
+      type: object
+      description: 'A remote: what it controls and what moves it. A field only one kind has is left out of the others.'
+      properties:
+        no: { type: integer, description: 'Its number in the list, from 1: the next one added takes the number after the last.', example: 1, readOnly: true }
+        name: { type: string, description: 'Its name, without the number grandMA3 shows before it.', example: 'Lighting desk' }
+        enabled: { type: boolean, description: 'Whether it is on.', example: true }
+        target:
+          description: 'What it controls. Read as the object; sent as its command-line address (`Sequence 7`), or an empty string for none.'
+          oneOf:
+            - $ref: '#/components/schemas/Target'
+            - { type: string, description: 'Its command-line address, as sent.', example: 'Sequence 7' }
+        fader: { type: string, description: 'Which fader of its target it moves.', example: 'Master' }
+        key: { type: string, description: 'What it does as a key.', example: 'Flash' }
+        outFrom: { type: number, description: 'Where its range starts, from 0 to 100.', example: 0 }
+        outTo: { type: number, description: 'Where its range ends, from 0 to 100.', example: 100 }
+        note: { type: string, description: 'Its note, if it has one.', example: 'Spare for the second desk' }
+        triggerOn: { type: string, description: 'What turns it on: hex for DMX and DC remotes, a number from 0 to 127 for MIDI ones.', example: 'BFFFFF' }
+        triggerOff: { type: string, description: 'What turns it off, as `triggerOn`.', example: '3FFFFF' }
+        inFrom: { type: string, description: 'Where its input range starts, as `triggerOn`.', example: '000000' }
+        inTo: { type: string, description: 'Where its input range ends, as `triggerOn`.', example: 'FFFFFF' }
+        address: { type: string, description: 'A DMX remote''s address, `<universe>.<address>`.', example: '10.001' }
+        resolution: { type: string, description: 'A DMX remote''s resolution.', example: '8bit' }
+        midiType: { type: string, description: 'A MIDI remote''s message type.', example: 'NoteAttack' }
+        midiChannel: { type: number, description: 'A MIDI remote''s channel.', example: 1 }
+        midiIndex: { type: number, description: 'A MIDI remote''s note or controller.', example: 60 }
+        signal: { type: number, description: 'A DC remote''s input.', example: 1 }
+    ArtNet:
+      type: object
+      description: 'Art-Net: its settings, lines and the nodes it has found.'
+      properties:
+        enableInput: { type: boolean, description: 'Whether its input is on.', example: false }
+        enableOutput: { type: boolean, description: 'Whether its output is on.', example: true }
+        interface: { type: string, description: 'The interface it uses, as `<interface>.<address>` by place; `0.0` for none.', example: '2.1' }
+        preferredIp: { type: string, description: 'The address it prefers, as grandMA3 works it out.', example: '2.0.0.101/8', readOnly: true }
+        setupMode: { type: boolean, description: 'Whether its lines are set up by hand.', example: false }
+        outputDelay: { type: string, description: 'How long its output waits.', example: 'None' }
+        broadcastThreshold: { type: string, description: 'How many nodes on a universe before it broadcasts.', example: 'Default(5)' }
+        artPollRate: { type: number, description: 'How often it polls, in seconds.', example: 3 }
+        lines:
+          type: array
+          description: 'Its lines.'
+          items: { $ref: '#/components/schemas/ArtNetLine' }
+        nodes:
+          type: array
+          description: 'The nodes it has found.'
+          items: { $ref: '#/components/schemas/DmxProtocolNode' }
+    ArtNetLine:
+      type: object
+      description: 'An Art-Net line: which of grandMA3''s universes it sends or takes, and as which.'
+      properties:
+        no: { type: integer, description: 'Its number in the list, from 1: the next one added takes the number after the last.', example: 1, readOnly: true }
+        name: { type: string, description: 'Its name, without the number grandMA3 shows before it.', example: 'Lighting desk' }
+        enabled: { type: boolean, description: 'Whether the line is on.', example: true }
+        mode: { type: string, description: 'What it does, as the menu says (`Output Broadcast`, `Input Unicast`).', example: 'Output Broadcast' }
+        destinationIp: { type: string, description: 'Where it sends, in a unicast mode.', example: '2.0.0.50' }
+        localUniverse: { type: number, description: 'The first of grandMA3''s universes it covers.', example: 1 }
+        amount: { type: number, description: 'How many universes it covers.', example: 4 }
+        net: { type: number, description: 'Its Art-Net net.', example: 0 }
+        subNet: { type: number, description: 'Its Art-Net sub-net.', example: 0 }
+        universe: { type: number, description: 'Its Art-Net universe.', example: 0 }
+        absoluteUniverse: { type: number, description: 'Its Art-Net universe counted from 0 across nets and sub-nets.', example: 0 }
+        subscribedNodes: { type: number, description: 'How many nodes take it.', example: 2, readOnly: true }
+        packetDelay: { type: string, description: 'How long between its packets.', example: '0.10ms' }
+        mergeMode: { type: string, description: 'How an input is merged.', example: 'HTP' }
+        inputPriority: { type: string, description: 'An input''s priority.', example: 'Normal' }
+        timecodeSlot: { type: string, description: 'The timecode slot it carries, if any.', example: 'Slot 1' }
+        enableRdm: { type: boolean, description: 'Whether RDM is on.', example: false }
+        note: { type: string, description: 'Its note, if it has one.', example: 'Spare for the second desk' }
+    Sacn:
+      type: object
+      description: 'sACN: its settings, lines and the sources it has found.'
+      properties:
+        enableInput: { type: boolean, description: 'Whether its input is on.', example: false }
+        enableOutput: { type: boolean, description: 'Whether its output is on.', example: true }
+        interface: { type: string, description: 'The interface it uses, as `<interface>.<address>` by place; `0.0` for none.', example: '2.1' }
+        preferredIp: { type: string, description: 'The address it prefers, as grandMA3 works it out.', example: '2.0.0.101/8', readOnly: true }
+        setupMode: { type: boolean, description: 'Whether its lines are set up by hand.', example: false }
+        outputDelay: { type: string, description: 'How long its output waits.', example: 'None' }
+        dataValid: { type: boolean, description: 'Whether its data is valid.', example: true, readOnly: true }
+        lines:
+          type: array
+          description: 'Its lines.'
+          items: { $ref: '#/components/schemas/SacnLine' }
+        nodes:
+          type: array
+          description: 'The sources it has found.'
+          items: { $ref: '#/components/schemas/DmxProtocolNode' }
+    SacnLine:
+      type: object
+      description: 'An sACN line: which of grandMA3''s universes it sends or takes, and as which.'
+      properties:
+        no: { type: integer, description: 'Its number in the list, from 1: the next one added takes the number after the last.', example: 1, readOnly: true }
+        name: { type: string, description: 'Its name, without the number grandMA3 shows before it.', example: 'Lighting desk' }
+        enabled: { type: boolean, description: 'Whether the line is on.', example: true }
+        mode: { type: string, description: 'What it does, as the menu says (`Output Broadcast`, `Input Unicast`).', example: 'Output Broadcast' }
+        destinationIp: { type: string, description: 'Where it sends, in a unicast mode.', example: '2.0.0.50' }
+        localUniverse: { type: number, description: 'The first of grandMA3''s universes it covers.', example: 1 }
+        amount: { type: number, description: 'How many universes it covers.', example: 4 }
+        sacnUniverse: { type: number, description: 'Its sACN universe.', example: 1 }
+        priority: { type: number, description: 'Its sACN priority.', example: 100 }
+        previewOnly: { type: boolean, description: 'Whether it is sent as preview data only.', example: false }
+        ttl: { type: number, description: 'Its time to live.', example: 8 }
+        delay: { type: string, description: 'How long between its packets.', example: '0.10ms' }
+        mergeMode: { type: string, description: 'How an input is merged.', example: 'HTP' }
+        inputPriority: { type: string, description: 'An input''s priority.', example: 'Normal' }
+        note: { type: string, description: 'Its note, if it has one.', example: 'Spare for the second desk' }
+    DmxProtocolNode:
+      type: object
+      description: 'A node or source it has found.'
+      properties:
+        no: { type: integer, description: 'Its number.', example: 1 }
+        name: { type: string, description: 'Its name.', example: 'Node 1' }
+        properties:
+          type: object
+          description: 'Everything grandMA3 knows of it, as it shows it.'
+          additionalProperties: { type: string }
+          example: { IP: '2.0.0.50' }
+    Backup:
+      type: object
+      description: 'The show loaded, its description and autosave, and the drives.'
+      properties:
+        show: { type: string, description: 'The show loaded.', example: 'Summer Tour', readOnly: true }
+        description: { type: string, description: 'The show''s description, if it has one.', example: 'Arena version' }
+        autosaveInterval: { type: string, description: 'How often it saves itself, as the menu says (`Off`, `15 Minutes`).', example: '15 Minutes' }
+        autosaveCountdown: { type: string, description: 'When it next saves itself, as grandMA3 shows it.', example: 'Autosave in 0:12:00', readOnly: true }
+        enumerateFileName: { type: boolean, description: 'Whether a new description numbers the show file''s name.', example: false }
+        exportMedia: { type: boolean, description: 'Whether media is saved with the show.', example: false }
+        drives:
+          type: array
+          description: 'Each drive, as [`GET /system`](#/info/getsystem) gives them.'
+          items: { type: object }
+    ShowFile:
+      type: object
+      description: 'A show file.'
+      properties:
+        name: { type: string, description: 'Its name, without `.show`: what the other routes take.', example: 'Summer Tour' }
+        fileName: { type: string, description: 'Its file''s name.', example: 'Summer Tour.show' }
+        sizeBytes: { type: integer, description: 'How big it is, in bytes.', example: 181277880 }
+        modified: { type: string, description: 'When it was last saved, on the console''s own clock (its time zone, as set in grandMA3), so without a zone.', example: '2026-12-12T17:00:22' }
+        current: { type: boolean, description: 'True for the show loaded; left out for the rest.', example: true }
+    ShowChange:
+      type: object
+      description: 'How to leave this show for another.'
+      properties:
+        save: { type: boolean, description: 'Whether to save this show first: true unless given.', example: true }
+        with:
+          type: array
+          description: 'What else to load besides the show data, as the menu''s buttons have it.'
+          items: { type: string, enum: [localSettings, outputStations, dmxProtocols] }
+          example: [outputStations]

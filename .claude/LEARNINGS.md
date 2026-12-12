@@ -2,7 +2,7 @@
 
 What grandMA3 has been seen to do that its documentation doesn't say, or says differently. Add to it whenever grandMA3 surprises you, with the version it was seen on. The harness's fake show follows what's here.
 
-Seen on grandMA3 onPC 2.5.1 unless it says otherwise; every route answered the same on 2.5.1.1, and on onPC 2.4.2.2 (`tests/live.lua` all passed, none slow).
+Seen on grandMA3 onPC 2.5.1 unless it says otherwise; every route answered the same on 2.5.1.1, on onPC 2.4.2.2 and on onPC 2.3.2.0 (`tests/live.lua` all passed, none slow).
 
 ## Plugins
 
@@ -14,6 +14,9 @@ Seen on grandMA3 onPC 2.5.1 unless it says otherwise; every route answered the s
 - `Import Plugin <no>` into an empty slot, while a plugin of the same name is still in the pool, names the new one `<name>#2`, and `Plugin "<name>"` won't find it until it is labelled back (`Label Plugin <no> "<name>"`). Seen on 2.4.2.2.
 - grandMA3 2.5 runs Lua 5.5, where a `for` loop's variable is read-only: assigning to one won't compile there, though it does in the Lua 5.4 the tests use.
 - grandMA3 2.4 runs Lua 5.4 (seen on 2.4.2.2), as the tests do.
+- A Lua function, the plugin's main chunk included, holds only 200 locals at once (`too many local variables`): the plugin is at that limit, so a new section's locals go inside a function of its own, which answers what the rest needs.
+- grandMA3 2.3 runs Lua 5.4 (seen on onPC 2.3.2.0). Every route answered there as on 2.5.1 (`tests/live.lua --playback` all passed, none slow), once a timecode's cursor was read in seconds as well (below).
+- A plugin stops when another show is loaded or a new one made, the mailbox too: from outside, typing `Plugin "ClaudeMailbox"` into grandMA3's command line (System Events keystrokes, then Return) starts it again. A new show has no plugins: `Import Plugin 1 /File "ClaudeMailbox.xml" /NoConfirm` first.
 - Lua runs about a hundred times slower in grandMA3 than on its own: a million additions take 640 ms, a hundred thousand `string.format`s 190 ms. Encoding JSON is most of what a big answer costs (about 1 ms for every 1.4 KB), so answers that list everything stay lean, and the detail is in the route for one.
 
 ## The plugin's window
@@ -63,6 +66,7 @@ Seen on grandMA3 onPC 2.5.1 unless it says otherwise; every route answered the s
 - A cue part's `CueInFade`, `CueOutFade`, `CueInDelay` and `CueOutDelay` are set as seconds (`'2.5'`).
 - `RawOffsetTCSlot` is the offset in ticks, 2^24 a second. `Duration` can be nonsense (`57595d15h36m12:00`).
 - `SelectedTimecode()` is the timecode selected by the user running the plugin.
+- With a timecode's `FrameReadout` `<Seconds>` (2.3.2's default for a new one), its `Cursor` reads in seconds and hundredths, with no frames: `12.50`, `1m02.50`.
 - `Cursor` is where a timecode is, as it shows it (`4m14:28`: minutes, seconds and frames at its readout's rate; `12:15` is 12.5 s at 30 fps), with or without the display role. Setting it to seconds (`'12.5'`) moves it, playing or not; `Goto Timecode 1 Time 20` answers `OK` but doesn't. `Go+` and `Off` start and stop one (its `HasActivePlayback()`), but an empty one has no length, so its cursor can't move until it has a `Duration`.
 
 ## Other pools
@@ -77,6 +81,24 @@ Seen on grandMA3 onPC 2.5.1 unless it says otherwise; every route answered the s
 
 - `ShowData().MediaPools` holds Gobos (`GoboImages`, 811 of grandMA3's own), Symbols, Images, `MeshImagePool` (mesh textures), Videos and Sounds; the 3D meshes are in `ShowData().Meshes`. Each item has `FileName`, `FilePath`, `FileSize` (`14kB`), `Source` (`Showfile`, `Resource`, `NDI`) and `IsResource`; an NDI video's `FileName` is its source's.
 - `FileContent` is there, but stops at the file's first zero byte however it's read (`Get`, the display role, the field): 8 bytes of a 14 kB PNG. A file can't be served from it.
+
+## Settings and the menus
+
+Seen on onPC 2.3.2.0 and 2.4.2.2, in the Network, In & Out, DMX Protocols and Backup menus.
+
+- `Set` with a value grandMA3 can't take does nothing, and says nothing: `'Maybe'` for a Yes/No, `'Bogus'` for an OSC line's `Mode`, `'abc'` for a `Port`, `'Output Broadcast'` for an Art-Net line in `Auto`. So a change is only known to have taken by reading it back. What is taken can read back differently (`5.1` as `5.001`, a name as `OSCData 2 'Test OSC'`).
+- A Yes/No property is set as `'Yes'` or `'No'` and reads natively as a boolean; `Set(name, true)` is ignored as well.
+- `Get(name, Enums.Roles.Display)` can answer nothing at all, not even nil (a `System`'s `DMXPriority`, an Art-Net line's `DestinationIP` in `Auto`): `tostring()` of that throws.
+- A property that is another object (a remote's `Target`, an OSC line's `Page`) set as text is cleared: `Set('Target', 'Sequence 1')` leaves none. It has to be the object, `remote.Target = handle`, found from a command-line address with `ObjectList('Sequence 1')[1]` (an empty list for nothing there); `remote.Target = nil` clears it. Read natively it's the object.
+- `Acquire()` adds one to every list here, numbered after the last: an OSC line (`OSCData`, under `ShowData().OSCBase`), a remote (`DmxRemote`, `MIDIRemote`, `DCRemote` under `ShowData().Remotes.DmxRemotes` and the others), a PSN `System` (under `ShowData().PSNProtocol`), an Art-Net line (`Art-Net-Data`, under `Root().DeviceConfigurations.DMXProtocols.ArtNet`'s first child) and an sACN line (`sACNData`). `Delete(index)` on the list takes it away.
+- Property names with dashes are read and set as listed: `Art-NetSub-Net`, `Art-NetAbsolute` (the absolute universe, worked out from net, sub-net and universe).
+- The DMX protocols aren't show data: they're `Root().DeviceConfigurations.DMXProtocols` (`ArtNet`, `sACN`), each with its lines and its found nodes as its two children. Output stations are beside them, in `DeviceConfigurations.OutputStations`.
+- Leaving a session (`LeaveSession`) turns the MA-Net socket's `EnableNetwork` off, and the Network menu's big button then reads Create. `JoinSession`, by name or number, with `/NoConfirm` or by `CmdIndirect`, answers `OK` and does nothing from a plugin. Setting `Session` and turning `EnableNetwork` on joins that session, or makes it.
+- Saving to a new name (`SaveShow "name"`) answers `User Canceled Command` from a plugin, as it asks to confirm; with `/NoConfirm` it saves (0.7 s for a 180 MB show), and the new name becomes the show loaded. `SaveShow` alone saves it as it is.
+- `LoadShow` of a changed show asks whether to save it first, on screen, even by `CmdIndirect`: `/NoConfirm` loads without saving, so save first. `NewShow "name" /NoConfirm` makes an empty one.
+- `DeleteShow` answers `Illegal object` for a show file: the Backup menu deletes through its file grid. `os.remove` on the file works.
+- `DirList(path, '*.show')` lists a folder: each entry's `name`, `size` (bytes) and `time`, in seconds on the console's own clock counted as if UTC (with grandMA3's time zone UTC+1 and the computer on GMT, a file saved at 16:02 reads 17:02). `GetPathOverrideFor(Enums.PathType.Showfiles, '')` is the internal drive's shows folder, as the Backup menu finds it; for another drive, its `Path` in place of `''`. `Backupfiles`, `DemoShowfiles` and `TemplateShowfiles` are its other folders.
+- The Backup menu's settings are `ShowData().ShowSettings.GlobalSettings` (`AutosaveInterval`: `Off`, `5 Minutes`, `15 Minutes`, `30 Minutes`...) and its `ShowMetaData` (`Description`).
 
 ## Variables
 

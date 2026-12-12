@@ -8,9 +8,10 @@
 -- it's refused: nothing in the show changes. With --playback, and only in
 -- a throwaway show with everything allowed, it also stores a sequence, an
 -- executor page, a timer, a macro and a timecode, all numbered 9001, plays
--- each through its routes, checks what changed, and deletes them. Numbers for the routes that
--- read one thing are taken from the show's own lists, and a route whose
--- list is empty in this show is skipped, and says so.
+-- each through its routes, checks what changed, and deletes them; and adds,
+-- changes and deletes an OSC line, a DMX remote and an Art-Net line.
+-- Numbers for the routes that read one thing are taken from the show's own
+-- lists, and a route whose list is empty in this show is skipped, and says so.
 --
 -- Needs curl. A field marked '?' may be missing; a field not listed may be
 -- there (adding one doesn't break the API).
@@ -219,11 +220,42 @@ if fixtureType and fixtureType.modes[1] then
   get('/fixturetypes/' .. fixtureType.no .. '/modes/' .. fixtureType.modes[1].no .. '/pixels', { footprint = 'number?', pixels = { list = 'table' } })
 else skip('GET /fixturetypes/<no>/modes/<no>/pixels: no fixture types') end
 
+-- The Network, In & Out, DMX Protocols and Backup menus.
+get('/network', { hostName = 'string?', session = 'string?', status = 'string?', enableNetwork = 'boolean?',
+  sessions = { list = { name = 'string?' } }, stations = { list = { name = 'string?', type = 'string?' } },
+  interfaces = { list = { name = 'string?', link = 'boolean?', ips = { list = { ip = 'string?' } } } } })
+get('/inout', { osc = 'table?', psn = 'table?', mvrxchange = 'table?', remotes = 'table' })
+local OSC_LINE = { no = 'number', mode = 'string?', port = 'number?', send = 'boolean?' }
+local osc = get('/inout/osc', { enableInput = 'boolean?', lines = { list = OSC_LINE } })
+if osc and osc.lines[1] then get('/inout/osc/' .. osc.lines[1].no, OSC_LINE) else skip('GET /inout/osc/<no>: no OSC lines') end
+local psn = get('/inout/psn', { enableInput = 'boolean?', systems = { list = { no = 'number' } } })
+if psn and psn.systems[1] then get('/inout/psn/' .. psn.systems[1].no, { no = 'number' }) else skip('GET /inout/psn/<no>: no PSN systems') end
+get('/inout/mvrxchange', { enabled = 'boolean?', groupName = 'string?' })
+local REMOTE = { no = 'number', enabled = 'boolean?', target = opt({ address = 'string?' }) }
+get('/inout/remotes', { dmx = { remotes = { list = REMOTE } }, midi = { remotes = { list = REMOTE } }, dc = { remotes = { list = REMOTE } } })
+for _, kind in ipairs({ 'dmx', 'midi', 'dc' }) do
+  local remotes = get('/inout/remotes/' .. kind, { enabled = 'boolean?', remotes = { list = REMOTE } })
+  if remotes and remotes.remotes[1] then get('/inout/remotes/' .. kind .. '/' .. remotes.remotes[1].no, REMOTE)
+  else skip('GET /inout/remotes/' .. kind .. '/<no>: none in this show') end
+end
+get('/dmxprotocols', { artnet = { lineCount = 'number', nodeCount = 'number' }, sacn = { lineCount = 'number', nodeCount = 'number' } })
+local LINE = { no = 'number', enabled = 'boolean?', localUniverse = 'number?', amount = 'number?' }
+for _, protocol in ipairs({ 'artnet', 'sacn' }) do
+  local answer = get('/dmxprotocols/' .. protocol, { enableOutput = 'boolean?', lines = { list = LINE }, nodes = { list = { properties = 'table' } } })
+  if answer and answer.lines[1] then get('/dmxprotocols/' .. protocol .. '/' .. answer.lines[1].no, LINE)
+  else skip('GET /dmxprotocols/' .. protocol .. '/<no>: no lines') end
+end
+get('/backup', { show = 'string?', autosaveInterval = 'string?', drives = { list = { name = 'string' } } })
+get('/backup/shows', { folder = 'string', path = 'string', shows = { list = { name = 'string', sizeBytes = 'number?', modified = 'string?' } } })
+get('/backup/shows?folder=backups', { folder = 'string', shows = { list = { name = 'string' } } })
+
 -- What isn't there, and what isn't allowed (asked only when it isn't, so
 -- nothing changes).
 expect('GET', '/nothing', 404)
 expect('GET', '/sequences/99999', 404)
 if not info.allowed.update then expect('PATCH', '/show/DataPool', 403) else skip('PATCH refused: updating is allowed') end
+if not info.allowed.create then expect('POST', '/inout/osc', 403) else skip('POST /inout/osc refused: creating is allowed') end
+if not info.allowed.delete then expect('DELETE', '/backup/shows/MAson%20nothing', 403) else expect('DELETE', '/backup/shows/MAson%20nothing', 404) end
 if not info.allowed.playback then expect('POST', '/macros/1/go', 403) else skip('POST refused: playback is allowed') end
 -- Refused or not there, either way nothing changes.
 expect('PATCH', '/sequences/99999/cues/1', info.allowed.update and 404 or 403)
@@ -366,6 +398,28 @@ if playbackToo then
           change('DELETE', path .. '/' .. added.id, nil, nil, function(d) return d.deleted and d.deleted.name == 'Test' end)
         end
       else skip('timecode events: no timecode has a marker track') end
+
+      -- The menus: an OSC line, a DMX remote and an Art-Net line, each
+      -- added, changed and deleted, and the show's description put back.
+      local added = change('POST', '/inout/osc', { name = 'MAson test', mode = 'UDP', destinationIp = '10.0.0.5', port = 9000, send = true }, nil,
+        function(l) return l.name == 'MAson test' and l.port == 9000 and l.send == true end)
+      if added and added.no then
+        change('PATCH', '/inout/osc/' .. added.no, { port = 9001 }, nil, function(l) return l.port == 9001 end)
+        local status = request('PATCH', '/inout/osc/' .. added.no, { mode = 'Carrier pigeon' })
+        report(status == 400, 'PATCH /inout/osc/<no> refuses a mode grandMA3 won\'t take', 'answered ' .. status)
+        change('DELETE', '/inout/osc/' .. added.no, nil, nil, function(d) return d.deleted and d.deleted.name == 'MAson test' end)
+      end
+      added = change('POST', '/inout/remotes/dmx', { name = 'MAson test', target = 'Sequence 9001', address = '512.512' }, nil,
+        function(r) return r.target and r.target.no == N end)
+      if added and added.no then
+        change('PATCH', '/inout/remotes/dmx/' .. added.no, { target = '' }, '(aimed at nothing)', function(r) return r.target == nil end)
+        change('DELETE', '/inout/remotes/dmx/' .. added.no, nil, nil, function(d) return d.deleted ~= nil end)
+      end
+      added = change('POST', '/dmxprotocols/artnet', { localUniverse = 1, amount = 1, subNet = 2 }, nil, function(l) return l.subNet == 2 end)
+      if added and added.no then change('DELETE', '/dmxprotocols/artnet/' .. added.no, nil, nil, function(d) return d.deleted ~= nil end) end
+      local _, backup = request('GET', '/backup')
+      change('PATCH', '/backup', { description = 'MAson test' }, nil, function(b) return b.description == 'MAson test' end)
+      request('PATCH', '/backup', { description = backup and backup.description or '' })
 
       for _, text in ipairs({ 'Delete Page 9001 /NoConfirm', 'Delete Sequence 9001 /NoConfirm', 'Delete Timer 9001 /NoConfirm',
         'Delete Macro 9001 /NoConfirm', 'Delete Timecode 9001 /NoConfirm' }) do command(text) end

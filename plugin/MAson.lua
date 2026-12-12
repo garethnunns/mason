@@ -17,7 +17,7 @@ local componentHandle = select(4, ...)
 --
 -- Every route is under /api/v1. See README.md for each.
 
-local PLUGIN_VERSION = "0.4.1"
+local PLUGIN_VERSION = "0.5.0"
 local API_VERSION = 1
 local DEFAULT_PORT = 8089
 local SUPPORT = "https://github.com/garethnunns/mason"
@@ -1345,16 +1345,23 @@ end
 
 -- Where a timecode's cursor is, in seconds, from how it shows it: days,
 -- hours and minutes, then seconds and frames (`4m14:28`, `12:15`), at the
--- frame rate of its readout (`S1<30 fps>`).
+-- frame rate of its readout (`S1<30 fps>`); or, with its readout in
+-- seconds (`<Seconds>`), seconds and hundredths (`12.50`, `1m02.50`).
 local function cursorSeconds(text, readout)
     if type(text) ~= 'string' then return nil end
     local rest, secs, frames = text:match('^%s*(.-)(%d+):(%d+)%s*$')
-    if not rest then return nil end
+    local fraction = 0
+    if not rest then
+        rest, secs = text:match('^%s*(.-)(%d+%.?%d*)%s*$')
+        if not rest then return nil end
+    else
+        local fps = tonumber(tostring(readout or ''):match('(%d+%.?%d*)%s*fps')) or 30
+        fraction = tonumber(frames) / fps
+    end
     local total = tonumber(secs)
     local units = { d = 86400, h = 3600, m = 60 }
     for amount, unit in rest:gmatch('(%d+)([dhm])') do total = total + tonumber(amount) * units[unit] end
-    local fps = tonumber(tostring(readout or ''):match('(%d+%.?%d*)%s*fps')) or 30
-    return total + tonumber(frames) / fps
+    return total + fraction
 end
 
 local function describeTimecode(timecode, poolHref)
@@ -1867,6 +1874,785 @@ local function system()
     }
 end
 
+-- Settings and their lists ---------------------------------------------------
+--
+-- The Network, In & Out, DMX Protocols and Backup menus are settings on an
+-- object, and most have a list under it (OSC lines, DMX remotes, Art-Net
+-- lines). Each is described by its fields: the name in the answer,
+-- grandMA3's property and its kind, and `ro` if it can't be changed:
+--   text    as grandMA3 shows it
+--   number  a number
+--   yes     true or false (Yes and No in grandMA3)
+--   object  another object: sent as its command-line address
+--           ("Sequence 3"), or "" for none
+--   name    the object's name, without the number grandMA3 shows with it
+-- grandMA3 ignores a value it can't take without saying so, so every change
+-- is read back, and one it didn't take is refused. They're kept in a function
+-- of their own, as grandMA3's Lua holds only 200 locals at once, and what
+-- the routes use is in Menus.
+
+local Menus = {}
+
+;(function()
+
+local function bad(message) error({ status = 400, message = message }, 0) end
+
+-- "An OSC line", "A remote".
+local function one(what) return (what:match('^[AEIOU]') and 'An ' or 'A ') .. what end
+
+local function commandAddress(object)
+    local ok, value = pcall(function() return object:ToAddr() end)
+    if ok and type(value) == 'string' and value ~= '' then return value end
+    return nil
+end
+
+local function fieldValue(object, field)
+    local property, kind = field[2], field[3]
+    if kind == 'yes' then return yes(object, property) end
+    if kind == 'name' then return trim(cleanName(prop(object, 'name'))) end
+    if kind == 'number' then
+        local value = native(object, property)
+        if type(value) == 'number' then return value end
+        return number(displayProp(object, property))
+    end
+    if kind == 'object' then
+        local value = native(object, property)
+        if not isHandle(value) then return nil end
+        return { class = className(value), no = poolNo(value), name = trim(cleanName(prop(value, 'name'))), address = commandAddress(value) }
+    end
+    local value = trim(displayProp(object, property))
+    if value == '' then return nil end
+    return value
+end
+
+local function readFields(object, fields)
+    local out = {}
+    for _, field in ipairs(fields) do out[field[1]] = fieldValue(object, field) end
+    return out
+end
+
+-- Whether grandMA3 took a value: it reads back as it was sent, or as
+-- grandMA3 writes it (5.1 as "5.001", a name with its number before it).
+local function same(a, b)
+    a, b = trim(tostring(a or '')), trim(tostring(b or ''))
+    if a:lower() == b:lower() then return true end
+    local x = tonumber(a)
+    return x ~= nil and x == number(b)
+end
+
+local function setField(object, field, value)
+    local name, property, kind = field[1], field[2], field[3]
+    if kind == 'object' then
+        if type(value) ~= 'string' then bad(name .. ' is a command-line address, such as "Sequence 3", or "" for none') end
+        local target
+        if value ~= '' then
+            local ok, list = pcall(ObjectList, value)
+            target = ok and type(list) == 'table' and list[1] or nil
+            if not isHandle(target) then bad('Nothing at ' .. value .. ' for ' .. name) end
+        end
+        -- Set as text, grandMA3 clears it: it is set as the object itself.
+        local ok, failure = pcall(function() object[property] = target end)
+        if not ok then bad('Could not set ' .. name .. ': ' .. tostring(failure)) end
+        return
+    end
+    if kind == 'yes' then
+        if type(value) ~= 'boolean' then bad(name .. ' is true or false') end
+        value = value and 'Yes' or 'No'
+    elseif kind == 'number' then
+        if type(value) ~= 'number' then bad(name .. ' is a number') end
+        value = (value % 1 == 0) and string.format('%d', value) or tostring(value)
+    else
+        if type(value) ~= 'string' and type(value) ~= 'number' then bad(name .. ' is text') end
+        value = tostring(value)
+    end
+    local before = displayProp(object, property)
+    local ok, failure = pcall(function() object:Set(property, value) end)
+    if not ok then bad('Could not set ' .. name .. ': ' .. tostring(failure)) end
+    local after = displayProp(object, property)
+    if not same(value, after) and same(before, after) then
+        bad('grandMA3 didn\'t take ' .. value .. ' for ' .. name .. (after and (': it is still ' .. trim(after)) or ''))
+    end
+end
+
+-- Sets what the body gives. Every name is checked before anything is set,
+-- so a mistyped one changes nothing.
+local function applyFields(object, fields, body, what)
+    if body == nil then return end
+    if type(body) ~= 'table' or getmetatable(body) == ARRAY then bad('Send an object of the fields to change') end
+    local byName = {}
+    for _, field in ipairs(fields) do byName[field[1]] = field end
+    for key in pairs(body) do
+        local field = byName[key]
+        if not field then bad(what .. ' has no ' .. tostring(key)) end
+        if field.ro then bad(key .. ' can\'t be changed') end
+    end
+    for _, field in ipairs(fields) do
+        if body[field[1]] ~= nil then setField(object, field, body[field[1]]) end
+    end
+end
+
+-- A section: its settings, from `object`, and its list, from `list` (the
+-- object itself unless given), each one with `itemFields`, named `what`
+-- in messages and `key` in answers.
+local function sectionObject(section)
+    local object = section.object()
+    if not isHandle(object) then error({ status = 404, message = 'This grandMA3 has no ' .. section.title }, 0) end
+    return object
+end
+
+local function sectionList(section, object)
+    if not section.itemFields then return nil end
+    local holder = section.list and section.list(object) or object
+    if not isHandle(holder) then error({ status = 404, message = 'This grandMA3 has no ' .. section.what .. 's' }, 0) end
+    return holder
+end
+
+-- Its place in its list, to delete it by.
+local function placeOf(child)
+    local ok, value = pcall(function() return child:Index() end)
+    if ok and tonumber(value) then return tonumber(value) end
+    return prop(child, 'index')
+end
+
+local function describeItem(child, section)
+    local item = readFields(child, section.itemFields)
+    item.no = poolNo(child)
+    return item
+end
+
+local function describeSection(section)
+    local object = sectionObject(section)
+    local answer = readFields(object, section.fields)
+    local holder = sectionList(section, object)
+    if holder then
+        local list = array()
+        for _, child in ipairs(children(holder)) do list[#list + 1] = describeItem(child, section) end
+        answer[section.key] = list
+    end
+    if section.more then section.more(answer, object) end
+    return answer
+end
+
+local function updateSection(section, body)
+    applyFields(sectionObject(section), section.fields, body, section.title)
+    return describeSection(section)
+end
+
+local function findItem(section, no)
+    local holder = sectionList(section, sectionObject(section))
+    if not holder then error({ status = 404, message = section.title .. ' has no list' }, 0) end
+    return holder, findIn(holder, no, section.what)
+end
+
+-- A new one is set as the body says, or not made at all.
+local function createItem(section, body)
+    local holder = sectionList(section, sectionObject(section))
+    if not holder then error({ status = 404, message = section.title .. ' has no list to add to' }, 0) end
+    local ok, child = pcall(function() return holder:Acquire() end)
+    if not ok or not isHandle(child) then bad('Could not add ' .. one(section.what):lower()) end
+    local applied, failure = pcall(applyFields, child, section.itemFields, body, one(section.what))
+    if not applied then
+        pcall(function() holder:Delete(placeOf(child)) end)
+        error(failure, 0)
+    end
+    return describeItem(child, section)
+end
+
+local function updateItem(section, no, body)
+    local _, child = findItem(section, no)
+    applyFields(child, section.itemFields, body, one(section.what))
+    return describeItem(child, section)
+end
+
+local function deleteItem(section, no)
+    local holder, child = findItem(section, no)
+    local described = describeItem(child, section)
+    local ok, failure = pcall(function() holder:Delete(placeOf(child)) end)
+    if not ok then bad('Could not delete ' .. section.what .. ' ' .. tostring(no) .. ': ' .. tostring(failure)) end
+    return { deleted = described }
+end
+
+local function ipOnly(text)
+    return (text and text:match('^%d+%.%d+%.%d+%.%d+$')) and text or nil
+end
+
+
+-- Network ------------------------------------------------------------------
+--
+-- The Network menu: this station's MA-Net settings, the sessions it can
+-- see, the stations in them and its own interfaces. Leaving a session is
+-- turning the network off; joining one, or making it, is giving its name
+-- and turning the network on. Either can take the session's show in place
+-- of this one, so each needs creating, updating and deleting allowed.
+
+local NETWORK_FIELDS = {
+    { 'hostName', 'HostName', 'text', ro = true },
+    { 'session', 'Session', 'text' },
+    { 'location', 'Location', 'text', ro = true },
+    { 'status', 'Status', 'text', ro = true },
+    { 'showFile', 'Showfile', 'text', ro = true },
+    { 'ip', 'PrimaryIP', 'text', ro = true },
+    { 'version', 'Version', 'text', ro = true },
+    { 'interface', 'Interface', 'text' },
+    { 'multicastBase', 'MulticastBase', 'text' },
+    { 'masterPriority', 'MasterPriority', 'text' },
+    { 'puPriority', 'PUPriority', 'text' },
+    { 'sessionManager', 'SessionManager', 'yes', ro = true },
+    { 'enableNetwork', 'EnableNetwork', 'yes' },
+    { 'enableRemotes', 'EnableRemotes', 'yes' },
+    { 'enableInvite', 'EnableInvite', 'yes' },
+    { 'enableSftp', 'EnableSFTP', 'yes' },
+    { 'enableRemoteHid', 'EnableRemoteHID', 'yes' },
+    { 'playbackDataMerge', 'PlaybackDataMerge', 'yes' },
+}
+
+local STATION_FIELDS = {
+    { 'name', 'Name', 'name' },
+    { 'ip', 'IP', 'text' },
+    { 'session', 'Session', 'text' },
+    { 'location', 'Location', 'text' },
+    { 'showFile', 'Showfile', 'text' },
+    { 'status', 'Status', 'text' },
+    { 'masterPriority', 'MasterPrio', 'text' },
+    { 'version', 'VersionBig', 'text' },
+    { 'enabled', 'Enabled', 'yes' },
+    { 'onlineTime', 'OnlineTime', 'text' },
+}
+
+local INTERFACE_FIELDS = {
+    { 'name', 'Name', 'name' },
+    { 'mac', 'MAC', 'text' },
+    { 'link', 'Link', 'yes' },
+    { 'dhcp', 'DHCP', 'yes' },
+    { 'gateway', 'Gateway', 'text' },
+    { 'dns', 'DNS', 'text' },
+    { 'speedMbs', 'SpeedMBS', 'number' },
+}
+
+local NETWORK = {
+    title = 'MA-Net', what = 'station',
+    object = function() return prop(Root(), 'MAnetSocket') end,
+    fields = NETWORK_FIELDS,
+    more = function(answer, socket)
+        local sessions = array()
+        for _, session in ipairs(children(prop(socket, 'Sessions'))) do
+            sessions[#sessions + 1] = { no = poolNo(session), name = trim(cleanName(prop(session, 'name'))) }
+        end
+        answer.sessions = sessions
+        local stations = array()
+        for _, kind in ipairs(children(prop(socket, 'HostTypes'))) do
+            local kindName = displayProp(kind, 'Name')
+            for _, station in ipairs(children(kind)) do
+                local item = readFields(station, STATION_FIELDS)
+                item.type = kindName
+                item.ip = ipOnly(item.ip)
+                stations[#stations + 1] = item
+            end
+        end
+        answer.stations = stations
+        local interfaces = array()
+        for _, interface in ipairs(children(prop(Root(), 'Interfaces'))) do
+            local item = readFields(interface, INTERFACE_FIELDS)
+            local ips = array()
+            for _, ip in ipairs(children(interface)) do
+                ips[#ips + 1] = { ip = displayProp(ip, 'IP'), mask = displayProp(ip, 'Mask') }
+            end
+            item.ips = ips
+            interfaces[#interfaces + 1] = item
+        end
+        answer.interfaces = interfaces
+    end,
+}
+
+local function updateNetwork(body)
+    if type(body) == 'table' and (body.session ~= nil or body.enableNetwork ~= nil) then
+        require_permission('create'); require_permission('delete')
+    end
+    return updateSection(NETWORK, body)
+end
+
+
+-- In & Out -----------------------------------------------------------------
+--
+-- The In & Out menu: OSC, PSN and MVR-xchange, and the DMX, MIDI and DC
+-- remotes.
+
+local function inoutSettings(input, output)
+    return {
+        { 'enableInput', input, 'yes' },
+        { 'enableOutput', output, 'yes' },
+        { 'interface', 'Interface', 'text' },
+        { 'preferredIp', 'PreferredIP', 'text', ro = true },
+    }
+end
+
+local REMOTE_SETTINGS = { { 'enabled', 'Enabled', 'yes' }, { 'feedbackInput', 'FeedbackInput', 'yes' } }
+
+-- What every remote has, then what its kind adds.
+local function remoteFields(extra)
+    local fields = {
+        { 'name', 'Name', 'name' },
+        { 'enabled', 'Enabled', 'yes' },
+        { 'target', 'Target', 'object' },
+        { 'fader', 'Fader', 'text' },
+        { 'key', 'Key', 'text' },
+        { 'outFrom', 'OutFrom', 'number' },
+        { 'outTo', 'OutTo', 'number' },
+        { 'note', 'Note', 'text' },
+    }
+    for _, field in ipairs(extra) do fields[#fields + 1] = field end
+    return fields
+end
+
+local function remotes(name, title, extra)
+    return {
+        title = title, what = 'remote', key = 'remotes',
+        object = function() return prop(prop(ShowData(), 'Remotes'), name) end,
+        fields = REMOTE_SETTINGS,
+        itemFields = remoteFields(extra),
+    }
+end
+
+-- A DMX or DC remote's triggers and range are hex, as grandMA3 shows them.
+local HEX_RANGE = {
+    { 'triggerOn', 'TriggerOn', 'text' }, { 'triggerOff', 'TriggerOff', 'text' },
+    { 'inFrom', 'InFrom', 'text' }, { 'inTo', 'InTo', 'text' },
+}
+
+local function with(list, extra)
+    local out = {}
+    for _, field in ipairs(list) do out[#out + 1] = field end
+    for _, field in ipairs(extra) do out[#out + 1] = field end
+    return out
+end
+
+local INOUT = {
+    osc = {
+        title = 'OSC', what = 'OSC line', key = 'lines',
+        object = function() return prop(ShowData(), 'OSCBase') end,
+        fields = inoutSettings('EnableInput', 'EnableOutput'),
+        itemFields = {
+            { 'name', 'Name', 'name' },
+            { 'mode', 'Mode', 'text' },
+            { 'destinationIp', 'DestinationIP', 'text' },
+            { 'port', 'Port', 'number' },
+            { 'prefix', 'Prefix', 'text' },
+            { 'receive', 'Receive', 'yes' },
+            { 'send', 'Send', 'yes' },
+            { 'receiveCommand', 'ReceiveCommand', 'yes' },
+            { 'sendCommand', 'SendCommand', 'yes' },
+            { 'echoInput', 'EchoInput', 'yes' },
+            { 'echoOutput', 'EchoOutput', 'yes' },
+            { 'dataPool', 'DataPool', 'object' },
+            { 'page', 'Page', 'object' },
+            { 'fader', 'Fader', 'text' },
+            { 'executorKnob', 'ExecutorKnob', 'text' },
+            { 'key', 'Key', 'text' },
+            { 'faderRange', 'FaderRange', 'number' },
+            { 'note', 'Note', 'text' },
+        },
+    },
+    psn = {
+        title = 'PSN', what = 'PSN system', key = 'systems',
+        object = function() return prop(ShowData(), 'PSNProtocol') end,
+        fields = inoutSettings('In', 'Out'),
+        itemFields = {
+            { 'name', 'Name', 'name' },
+            { 'senderIp', 'SenderIP', 'text', ro = true },
+            { 'multicastIp', 'MulticastIP', 'text' },
+            { 'port', 'Port', 'number' },
+            { 'mapX', 'MapX', 'text' }, { 'mapY', 'MapY', 'text' }, { 'mapZ', 'MapZ', 'text' },
+            { 'invertX', 'InvX', 'yes' }, { 'invertY', 'InvY', 'yes' }, { 'invertZ', 'InvZ', 'yes' },
+            { 'mergeMode', 'MergeMode', 'text' },
+            { 'dmxPriority', 'DMXPriority', 'text' },
+            { 'note', 'Note', 'text' },
+        },
+    },
+    mvrxchange = {
+        title = 'MVR-xchange',
+        object = function() return prop(ShowData(), 'MVRxchange') end,
+        fields = { { 'enabled', 'Enabled', 'yes' }, { 'groupName', 'GroupName', 'text' }, { 'interface', 'Interface', 'text' } },
+    },
+}
+
+local REMOTES = {
+    dmx = remotes('DmxRemotes', 'DMX Remotes', with(HEX_RANGE, {
+        { 'address', 'Address', 'text' }, { 'resolution', 'Resolution', 'text' } })),
+    midi = remotes('MIDIRemotes', 'MIDI Remotes', {
+        { 'midiType', 'MIDIType', 'text' }, { 'midiChannel', 'MIDIChannel', 'number' }, { 'midiIndex', 'MIDIIndex', 'number' },
+        { 'triggerOn', 'TriggerOn', 'number' }, { 'triggerOff', 'TriggerOff', 'number' },
+        { 'inFrom', 'InFrom', 'number' }, { 'inTo', 'InTo', 'number' } }),
+    dc = remotes('DCRemotes', 'DC Remotes', with(HEX_RANGE, { { 'signal', 'Signal', 'number' } })),
+}
+
+local function inoutSection(kind)
+    local section = INOUT[kind]
+    if not section then error({ status = 404, message = 'In & Out has osc, psn, mvrxchange and remotes, not ' .. tostring(kind) }, 0) end
+    return section
+end
+
+local function remoteSection(kind)
+    local section = REMOTES[kind]
+    if not section then error({ status = 404, message = 'Remotes are dmx, midi or dc, not ' .. tostring(kind) }, 0) end
+    return section
+end
+
+local function count(section)
+    local ok, object = pcall(sectionObject, section)
+    if not ok then return nil end
+    local holder = sectionList(section, object)
+    return holder and childCount(holder) or nil
+end
+
+local function inout()
+    local answer = {}
+    for kind, section in pairs(INOUT) do
+        local ok, object = pcall(sectionObject, section)
+        if ok then
+            answer[kind] = readFields(object, section.fields)
+            if section.key then answer[kind][section.key .. 'Count'] = count(section) end
+        end
+    end
+    local list = {}
+    for kind, section in pairs(REMOTES) do
+        local ok, object = pcall(sectionObject, section)
+        if ok then
+            list[kind] = readFields(object, section.fields)
+            list[kind].remotesCount = count(section)
+        end
+    end
+    answer.remotes = list
+    return answer
+end
+
+
+-- DMX Protocols ------------------------------------------------------------
+--
+-- Art-Net and sACN: each one's settings, the lines that say which local
+-- universes it sends or receives, and the nodes it has found.
+
+local function dmxProtocol(name, title, extraSettings, lineFields, nodes)
+    local fields = {
+        { 'enableInput', 'In', 'yes' },
+        { 'enableOutput', 'Out', 'yes' },
+        { 'interface', 'Interface', 'text' },
+        { 'preferredIp', 'PreferredIP', 'text', ro = true },
+        { 'setupMode', 'SetupMode', 'yes' },
+        { 'outputDelay', 'OutputDelay', 'text' },
+    }
+    return {
+        title = title, what = title .. ' line', key = 'lines',
+        object = function() return prop(prop(prop(Root(), 'DeviceConfigurations'), 'DMXProtocols'), name) end,
+        list = function(protocol) return children(protocol)[1] end,
+        nodes = function(protocol) return children(protocol)[2] end,
+        fields = with(fields, extraSettings),
+        itemFields = lineFields,
+        more = function(answer, protocol)
+            local list = array()
+            for _, node in ipairs(children(children(protocol)[2])) do
+                list[#list + 1] = { no = poolNo(node), name = trim(cleanName(prop(node, 'name'))), properties = properties(node) }
+            end
+            answer.nodes = list
+        end,
+    }
+end
+
+local LINE_COMMON = {
+    { 'name', 'Name', 'name' },
+    { 'enabled', 'Enabled', 'yes' },
+    { 'mode', 'Mode', 'text' },
+    { 'destinationIp', 'DestinationIP', 'text' },
+    { 'localUniverse', 'LocalUniverse', 'number' },
+    { 'amount', 'Amount', 'number' },
+}
+
+local DMX_PROTOCOLS = {
+    artnet = dmxProtocol('ArtNet', 'Art-Net', {
+        { 'broadcastThreshold', 'BroadcastThreshold', 'text' },
+        { 'artPollRate', 'ArtPollRate', 'number' },
+    }, with(LINE_COMMON, {
+        { 'net', 'Net', 'number' },
+        { 'subNet', 'Art-NetSub-Net', 'number' },
+        { 'universe', 'Universe', 'number' },
+        { 'absoluteUniverse', 'Art-NetAbsolute', 'number' },
+        { 'subscribedNodes', 'SubscribedNodes', 'number', ro = true },
+        { 'packetDelay', 'PacketDelay', 'text' },
+        { 'mergeMode', 'MergeMode', 'text' },
+        { 'inputPriority', 'InputPriority', 'text' },
+        { 'timecodeSlot', 'TimecodeSlot', 'text' },
+        { 'enableRdm', 'EnableRDM', 'yes' },
+        { 'note', 'Note', 'text' },
+    })),
+    sacn = dmxProtocol('sACN', 'sACN', {
+        { 'dataValid', 'DataValid', 'yes', ro = true },
+    }, with(LINE_COMMON, {
+        { 'sacnUniverse', 'sACNUniverse', 'number' },
+        { 'priority', 'Priority', 'number' },
+        { 'previewOnly', 'PreviewOnly', 'yes' },
+        { 'ttl', 'TTL', 'number' },
+        { 'delay', 'Delay', 'text' },
+        { 'mergeMode', 'MergeMode', 'text' },
+        { 'inputPriority', 'InputPriority', 'text' },
+        { 'note', 'Note', 'text' },
+    })),
+}
+
+local function protocolSection(kind)
+    local section = DMX_PROTOCOLS[kind]
+    if not section then error({ status = 404, message = 'DMX protocols are artnet and sacn, not ' .. tostring(kind) }, 0) end
+    return section
+end
+
+local function dmxProtocols()
+    local answer = {}
+    for kind, section in pairs(DMX_PROTOCOLS) do
+        local ok, described = pcall(describeSection, section)
+        if ok then
+            described.nodeCount = #described.nodes
+            described.nodes = nil
+            described.lineCount = #described.lines
+            described.lines = nil
+            answer[kind] = described
+        end
+    end
+    return answer
+end
+
+-- Forgets every node found, as the menu's Delete All Nodes does.
+local function deleteNodes(kind)
+    local section = protocolSection(kind)
+    local holder = section.nodes(sectionObject(section))
+    if not isHandle(holder) then error({ status = 404, message = section.title .. ' has no nodes' }, 0) end
+    local deleted = 0
+    for i = childCount(holder), 1, -1 do
+        if pcall(function() holder:Delete(i) end) then deleted = deleted + 1 end
+    end
+    return { deleted = deleted }
+end
+
+
+-- Backup -------------------------------------------------------------------
+--
+-- The Backup menu: the show loaded, its description, autosave, and the
+-- show files on each drive, to save, load and delete. Saving to a new name
+-- asks to confirm, which a plugin can't, so it's sent with /NoConfirm.
+-- Loading a show, or making a new one, puts it in place of this one (and of
+-- MAson, unless it's in that show too), so each needs creating, updating
+-- and deleting allowed, and is answered before it's done.
+
+local BACKUP_GLOBAL = {
+    { 'autosaveInterval', 'AutosaveInterval', 'text' },
+    { 'autosaveCountdown', 'AutoSaveCountdown', 'text', ro = true },
+    { 'enumerateFileName', 'EnumShowFileNameWhenDescriptionChanges', 'yes' },
+    { 'exportMedia', 'ExportCachedObjectsOnShowSave', 'yes' },
+}
+local BACKUP_META = { { 'description', 'Description', 'text' } }
+
+local function backupObjects()
+    local settings = prop(ShowData(), 'ShowSettings')
+    return prop(settings, 'GlobalSettings'), prop(settings, 'ShowMetaData')
+end
+
+local function currentShow()
+    return displayProp(prop(Root(), 'MAnetSocket'), 'Showfile')
+end
+
+local function backup()
+    local global, meta = backupObjects()
+    local answer = isHandle(global) and readFields(global, BACKUP_GLOBAL) or {}
+    if isHandle(meta) then answer.description = fieldValue(meta, BACKUP_META[1]) end
+    answer.show = currentShow()
+    answer.drives = drives()
+    return answer
+end
+
+local function updateBackup(body)
+    if body ~= nil and (type(body) ~= 'table' or getmetatable(body) == ARRAY) then bad('Send an object of the fields to change') end
+    body = body or {}
+    local global, meta = backupObjects()
+    local forGlobal, forMeta = {}, {}
+    for key, value in pairs(body) do
+        if key == 'description' then forMeta[key] = value else forGlobal[key] = value end
+    end
+    -- Checked whole first: a mistyped name changes nothing.
+    for key in pairs(forGlobal) do
+        local known = false
+        for _, field in ipairs(BACKUP_GLOBAL) do
+            if field[1] == key then known = true; if field.ro then bad(key .. ' can\'t be changed') end end
+        end
+        if not known then bad('Backup has no ' .. tostring(key)) end
+    end
+    applyFields(meta, BACKUP_META, forMeta, 'Backup')
+    applyFields(global, BACKUP_GLOBAL, forGlobal, 'Backup')
+    return backup()
+end
+
+-- Where each kind of show file is, as the menu's filter names them.
+local FOLDERS = { shows = 'Showfiles', backups = 'Backupfiles', demoshows = 'DemoShowfiles', templates = 'TemplateShowfiles' }
+
+local function findDrive(no)
+    local list = children(prop(prop(Root(), 'Temp'), 'DriveCollect'))
+    if no == nil then
+        local ok, selected = pcall(SelectedDrive)
+        if ok and isHandle(selected) then return selected end
+        return list[1]
+    end
+    for _, drive in ipairs(list) do
+        if numberProp(drive, 'No') == tonumber(no) then return drive end
+    end
+    error({ status = 404, message = 'No drive ' .. tostring(no) }, 0)
+end
+
+-- The folder, as the menu finds it: the internal drive's own, or that
+-- folder on another drive.
+local function showFolder(query)
+    local folder = query.folder or 'shows'
+    local kind = FOLDERS[folder]
+    if not kind then bad('folder is shows, backups, demoshows or templates') end
+    local drive = findDrive(query.drive)
+    local base = ''
+    if numberProp(drive, 'No') ~= 1 then base = displayProp(drive, 'Path') or '' end
+    local ok, path = pcall(GetPathOverrideFor, Enums.PathType[kind], base)
+    if not ok or type(path) ~= 'string' or path == '' then error({ status = 404, message = 'No ' .. folder .. ' folder on that drive' }, 0) end
+    return path, folder, drive
+end
+
+-- DirList's times are the console's own clock (its time zone, set in the
+-- Date and Time menu), counted as if it were UTC: so read as UTC, and
+-- answered without a zone, as /system's build time is.
+local function showTime(seconds)
+    if type(seconds) ~= 'number' then return nil end
+    return os.date('!%Y-%m-%dT%H:%M:%S', seconds)
+end
+
+local function showFiles(query)
+    local path, folder, drive = showFolder(query)
+    local ok, entries = pcall(DirList, path, '*.show')
+    if not ok or type(entries) ~= 'table' then entries = {} end
+    local current = currentShow()
+    local list = array()
+    for _, entry in ipairs(entries) do
+        local name = tostring(entry.name or ''):gsub('%.show$', '')
+        list[#list + 1] = {
+            name = name,
+            fileName = entry.name,
+            sizeBytes = tonumber(entry.size),
+            modified = showTime(tonumber(entry.time)),
+            current = folder == 'shows' and name == current or nil,
+        }
+    end
+    table.sort(list, function(a, b) return a.name:lower() < b.name:lower() end)
+    return { folder = folder, drive = { no = numberProp(drive, 'No'), name = displayProp(drive, 'Name') }, path = path, shows = list }
+end
+
+-- A show's name as a file's: no quotes, slashes or dots before it, which
+-- the command line or the file system would read as something else.
+local function showName(name)
+    if type(name) ~= 'string' or name == '' then bad('Send {"name": "..."}') end
+    if name:find('["\\/%c]') or name:sub(1, 1) == '.' or #name > 200 then bad('A show\'s name can\'t have quotes, slashes or a dot first') end
+    return (name:gsub('%.show$', ''))
+end
+
+local function saveShow(body)
+    local name = body and body.name
+    if name == nil then
+        local answer = runCommand('SaveShow')
+        answer.show = currentShow()
+        return answer
+    end
+    name = showName(name)
+    local answer = runCommand('SaveShow "' .. name .. '" /NoConfirm')
+    answer.show = currentShow()
+    return answer
+end
+
+local function showPath(name, query)
+    local path = showFolder(query or {})
+    local file = path .. '/' .. showName(name) .. '.show'
+    if not FileExists(file) then error({ status = 404, message = 'No show ' .. name .. ' in ' .. ((query and query.folder) or 'shows') }, 0) end
+    return file
+end
+
+-- Which parts of a show it loads besides its show data, as the menu's
+-- buttons have them.
+local LOAD_PARTS = { localSettings = '/LocalSettings', outputStations = '/OutputStations', dmxProtocols = '/DmxProtocols' }
+
+local function loadOptions(body)
+    local options = ''
+    local parts = body and body.with
+    if parts == nil then return options end
+    if type(parts) ~= 'table' then bad('with is a list: localSettings, outputStations, dmxProtocols') end
+    for _, part in ipairs(parts) do
+        if not LOAD_PARTS[part] then bad('with is a list: localSettings, outputStations, dmxProtocols') end
+        options = options .. ' ' .. LOAD_PARTS[part]
+    end
+    return options
+end
+
+-- Before another show takes its place, grandMA3 asks whether to save this
+-- one, which a request can't answer: it's saved first, as the dialog's Save
+-- would, unless the body says {"save": false}, and the command doesn't ask.
+local function saveFirst(body)
+    local save = body and body.save
+    if save ~= nil and type(save) ~= 'boolean' then bad('save is true or false') end
+    if save == false then return false end
+    runCommand('SaveShow')
+    return true
+end
+
+local function loadShow(name, query, body)
+    local file = showPath(name, query)
+    local command = 'LoadShow "' .. file .. '"' .. loadOptions(body) .. ' /NoConfirm'
+    local saved = saveFirst(body)
+    -- Indirect: answered first, as the plugin goes with the show it's in.
+    local ok, failure = pcall(CmdIndirect, command)
+    if not ok then bad(command .. ': ' .. tostring(failure)) end
+    return { command = command, saved = saved, loading = showName(name) }
+end
+
+local function newShow(body)
+    local name = showName(body and body.name)
+    local command = 'NewShow "' .. name .. '"' .. loadOptions(body) .. ' /NoConfirm'
+    local saved = saveFirst(body)
+    local ok, failure = pcall(CmdIndirect, command)
+    if not ok then bad(command .. ': ' .. tostring(failure)) end
+    return { command = command, saved = saved, creating = name }
+end
+
+local function deleteShow(name, query)
+    local file = showPath(name, query)
+    if (query.folder or 'shows') == 'shows' and showName(name) == currentShow() then
+        bad('That\'s the show loaded: save it under another name before deleting this one')
+    end
+    local ok, failure = os.remove(file)
+    if not ok or FileExists(file) then bad('Could not delete ' .. name .. ': ' .. tostring(failure)) end
+    return { deleted = showName(name) }
+end
+
+    Menus.describeSection = describeSection
+    Menus.updateSection = updateSection
+    Menus.createItem = createItem
+    Menus.findItem = findItem
+    Menus.describeItem = describeItem
+    Menus.updateItem = updateItem
+    Menus.deleteItem = deleteItem
+    Menus.NETWORK = NETWORK
+    Menus.updateNetwork = updateNetwork
+    Menus.inout = inout
+    Menus.remoteSection = remoteSection
+    Menus.inoutSection = inoutSection
+    Menus.protocolSection = protocolSection
+    Menus.dmxProtocols = dmxProtocols
+    Menus.deleteNodes = deleteNodes
+    Menus.backup = backup
+    Menus.updateBackup = updateBackup
+    Menus.showFiles = showFiles
+    Menus.saveShow = saveShow
+    Menus.newShow = newShow
+    Menus.loadShow = loadShow
+    Menus.deleteShow = deleteShow
+end)()
+
 -- The last requests answered, newest first, for GET /log; and, with
 -- logging ticked in the window, each one written to the System Monitor
 -- (Echo: not the command line history, where it would bury everything).
@@ -1902,13 +2688,14 @@ local function recentRequests()
 end
 
 -- What answers at the root, for whoever finds the port: where the docs are.
-local DOCS_URL = 'https://garethnunns.github.io/mason/'
+-- (Its address is inside it: the plugin's main chunk is at grandMA3's 200
+-- locals.)
 local function welcome()
     return {
         name = 'MAson',
         version = PLUGIN_VERSION,
         api = API_VERSION,
-        docs = DOCS_URL,
+        docs = 'https://garethnunns.github.io/mason/',
         info = '/api/v1/info',
     }
 end
@@ -2018,6 +2805,57 @@ local routes = {
     { 'POST', '^/api/v1/macros/(%d+)/(%a+)$', 'playback', function(_, _, no, action)
         return act(findIn(DataPool().Macros, no, 'macro'), 'macro', action)
     end },
+    -- The Network, In & Out, DMX Protocols and Backup menus: see each.
+    { 'GET', '^/api/v1/network$', 'read', function() return Menus.describeSection(Menus.NETWORK) end },
+    { 'PATCH', '^/api/v1/network$', 'update', function(_, body) return Menus.updateNetwork(body) end },
+    { 'GET', '^/api/v1/inout$', 'read', function() return Menus.inout() end },
+    { 'GET', '^/api/v1/inout/remotes$', 'read', function()
+        local answer = {}
+        for _, kind in ipairs({ 'dmx', 'midi', 'dc' }) do
+            local ok, described = pcall(Menus.describeSection, Menus.remoteSection(kind))
+            if ok then answer[kind] = described end
+        end
+        return answer
+    end },
+    { 'GET', '^/api/v1/inout/remotes/(%a+)$', 'read', function(_, _, kind) return Menus.describeSection(Menus.remoteSection(kind)) end },
+    { 'PATCH', '^/api/v1/inout/remotes/(%a+)$', 'update', function(_, body, kind) return Menus.updateSection(Menus.remoteSection(kind), body) end },
+    { 'POST', '^/api/v1/inout/remotes/(%a+)$', 'create', function(_, body, kind) return Menus.createItem(Menus.remoteSection(kind), body) end },
+    { 'GET', '^/api/v1/inout/remotes/(%a+)/(%d+)$', 'read', function(_, _, kind, no)
+        local section = Menus.remoteSection(kind)
+        local _, child = Menus.findItem(section, no)
+        return Menus.describeItem(child, section)
+    end },
+    { 'PATCH', '^/api/v1/inout/remotes/(%a+)/(%d+)$', 'update', function(_, body, kind, no) return Menus.updateItem(Menus.remoteSection(kind), no, body) end },
+    { 'DELETE', '^/api/v1/inout/remotes/(%a+)/(%d+)$', 'delete', function(_, _, kind, no) return Menus.deleteItem(Menus.remoteSection(kind), no) end },
+    { 'GET', '^/api/v1/inout/(%a+)$', 'read', function(_, _, kind) return Menus.describeSection(Menus.inoutSection(kind)) end },
+    { 'PATCH', '^/api/v1/inout/(%a+)$', 'update', function(_, body, kind) return Menus.updateSection(Menus.inoutSection(kind), body) end },
+    { 'POST', '^/api/v1/inout/(%a+)$', 'create', function(_, body, kind) return Menus.createItem(Menus.inoutSection(kind), body) end },
+    { 'GET', '^/api/v1/inout/(%a+)/(%d+)$', 'read', function(_, _, kind, no)
+        local section = Menus.inoutSection(kind)
+        local _, child = Menus.findItem(section, no)
+        return Menus.describeItem(child, section)
+    end },
+    { 'PATCH', '^/api/v1/inout/(%a+)/(%d+)$', 'update', function(_, body, kind, no) return Menus.updateItem(Menus.inoutSection(kind), no, body) end },
+    { 'DELETE', '^/api/v1/inout/(%a+)/(%d+)$', 'delete', function(_, _, kind, no) return Menus.deleteItem(Menus.inoutSection(kind), no) end },
+    { 'GET', '^/api/v1/dmxprotocols$', 'read', function() return Menus.dmxProtocols() end },
+    { 'DELETE', '^/api/v1/dmxprotocols/(%a+)/nodes$', 'delete', function(_, _, kind) return Menus.deleteNodes(kind) end },
+    { 'GET', '^/api/v1/dmxprotocols/(%a+)$', 'read', function(_, _, kind) return Menus.describeSection(Menus.protocolSection(kind)) end },
+    { 'PATCH', '^/api/v1/dmxprotocols/(%a+)$', 'update', function(_, body, kind) return Menus.updateSection(Menus.protocolSection(kind), body) end },
+    { 'POST', '^/api/v1/dmxprotocols/(%a+)$', 'create', function(_, body, kind) return Menus.createItem(Menus.protocolSection(kind), body) end },
+    { 'GET', '^/api/v1/dmxprotocols/(%a+)/(%d+)$', 'read', function(_, _, kind, no)
+        local section = Menus.protocolSection(kind)
+        local _, child = Menus.findItem(section, no)
+        return Menus.describeItem(child, section)
+    end },
+    { 'PATCH', '^/api/v1/dmxprotocols/(%a+)/(%d+)$', 'update', function(_, body, kind, no) return Menus.updateItem(Menus.protocolSection(kind), no, body) end },
+    { 'DELETE', '^/api/v1/dmxprotocols/(%a+)/(%d+)$', 'delete', function(_, _, kind, no) return Menus.deleteItem(Menus.protocolSection(kind), no) end },
+    { 'GET', '^/api/v1/backup$', 'read', function() return Menus.backup() end },
+    { 'PATCH', '^/api/v1/backup$', 'update', function(_, body) return Menus.updateBackup(body) end },
+    { 'GET', '^/api/v1/backup/shows$', 'read', function(query) return Menus.showFiles(query) end },
+    { 'POST', '^/api/v1/backup/shows$', 'create', function(_, body) return Menus.saveShow(body) end },
+    { 'POST', '^/api/v1/backup/newshow$', 'command', function(_, body) return Menus.newShow(body) end },
+    { 'POST', '^/api/v1/backup/shows/([^/]+)/load$', 'command', function(query, body, name) return Menus.loadShow(urlDecode(name), query, body) end },
+    { 'DELETE', '^/api/v1/backup/shows/([^/]+)$', 'delete', function(query, _, name) return Menus.deleteShow(urlDecode(name), query) end },
     -- The show from ShowData down, by names and numbers: see Show paths.
     { 'GET', '^/api/v1/show(/?.*)$', 'read', function(query, _, rest) return readShow(query, rest) end },
     { 'PATCH', '^/api/v1/show(/?.*)$', 'update', function(_, body, rest)

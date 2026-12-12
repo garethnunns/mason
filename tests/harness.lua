@@ -22,9 +22,16 @@ end
 function Object:GetClass() return rawget(self, '_class') end
 function Object:Children() return rawget(self, '_kids') end
 function Object:Count() return #rawget(self, '_kids') end
+function Object:Index() return rawget(self, '_index') end
 function Object:Parent() return rawget(self, '_parent') end
 function Object:Get(name) return rawget(self, '_props')[name:upper()] end
-function Object:Set(name, value) rawget(self, '_props')[name:upper()] = value end
+-- grandMA3 ignores a value it can't take, without saying so: a fake
+-- property with choices takes only those.
+function Object:Set(name, value)
+  local choices = rawget(self, '_choices')
+  if choices and choices[name:upper()] and not choices[name:upper()][value] then return end
+  rawget(self, '_props')[name:upper()] = value
+end
 function Object:PropertyCount() local n = 0; for _ in pairs(rawget(self, '_props')) do n = n + 1 end; return n end
 function Object:PropertyName(i)
   local names = {}
@@ -37,11 +44,19 @@ function Object:Addr()
   return p:Addr() .. '.' .. rawget(self, '_index')
 end
 function Object:AddrNative() return self:Addr() end
+-- A new child is numbered after the last, as grandMA3 numbers an OSC line
+-- or a remote, and takes the choices its list gives.
 function Object:Acquire()
-  local o = obj('Child', { NAME = 'new' }); local kids = rawget(self, '_kids')
+  local kids = rawget(self, '_kids')
+  local o = obj(rawget(self, '_childClass') or 'Child', { NAME = 'new', NO = #kids + 1 })
+  rawset(o, '_choices', rawget(self, '_childChoices'))
   kids[#kids + 1] = o; rawset(o, '_parent', self); rawset(o, '_index', #kids); return o
 end
-function Object:Delete(i) table.remove(rawget(self, '_kids'), i) end
+function Object:Delete(i)
+  local kids = rawget(self, '_kids')
+  table.remove(kids, i)
+  for n, k in ipairs(kids) do rawset(k, '_index', n) end
+end
 
 -- A pixel bar: one RGB beam used by three geometry references, three channels apart.
 local rgb = obj('Beam', { NAME = 'RGB' })
@@ -205,8 +220,81 @@ local manet = obj('MAnetSocket', { NAME = 'MAnetSocket', HOSTNAME = 'FOH', SESSI
   PRIMARYIP = '192.168.1.20', ENABLESFTP = 'Yes', SHOWFILE = 'Summer Tour' }, { hostTypes }, { hosttypes = hostTypes })
 local root = obj('Root', { NAME = 'Root' }, { showData }, { showdata = showData, temp = temp, manetsocket = manet })
 
+-- The Network, In & Out, DMX Protocols and Backup menus, as grandMA3 2.3.2
+-- onPC has them (made up, in a show of no one's).
+manet._props.LOCATION = 'Local'; manet._props.INTERFACE = '2.1'; manet._props.VERSION = '2.3.2.0'
+manet._props.MULTICASTBASE = 'Default'; manet._props.MASTERPRIORITY = 'Low'; manet._props.PUPRIORITY = 'Low'
+manet._props.SESSIONMANAGER = 'Yes'; manet._props.ENABLENETWORK = 'Yes'; manet._props.ENABLEREMOTES = 'Yes'
+manet._props.ENABLEINVITE = 'Yes'; manet._props.ENABLEREMOTEHID = 'No'; manet._props.PLAYBACKDATAMERGE = 'Yes'
+rawset(manet, '_choices', { MASTERPRIORITY = { Low = true, Medium = true, High = true, Highest = true } })
+local sessions = obj('Sessions', { NAME = 'Sessions' }, { obj('Session', { NAME = 'Summer Tour@Local', NO = 1 }) })
+manet._handles.sessions = sessions
+station._props.SESSION = 'Summer Tour'; station._props.STATUS = 'Master'; station._props.ENABLED = 'Yes'
+local interfaces = obj('Interfaces', { NAME = 'Interfaces' }, {
+  obj('Interface', { NAME = 'eth0', MAC = '00:11:22:33:44:55', LINK = 'Yes', DHCP = 'No', GATEWAY = '', DNS = '', SPEEDMBS = 1000 },
+    { obj('NetworkIP', { NAME = 'NetworkIP 1', IP = '192.168.1.20', MASK = '255.255.255.0' }) }),
+})
+root._handles.interfaces = interfaces
+
+local oscLine = obj('OSCData', { NAME = 'Show control', NO = 1, MODE = 'UDP', DESTINATIONIP = '192.168.1.50', PORT = 8000, PREFIX = '',
+  RECEIVE = 'No', SEND = 'Yes', RECEIVECOMMAND = 'No', SENDCOMMAND = 'Yes', ECHOINPUT = 'No', ECHOOUTPUT = 'No', FADERRANGE = 100 })
+local oscBase = obj('OSCBase', { NAME = 'OSCBase', ENABLEINPUT = 'Yes', ENABLEOUTPUT = 'No', INTERFACE = '2.1', PREFERREDIP = '192.168.1.1/24' }, { oscLine })
+rawset(oscBase, '_childClass', 'OSCData')
+rawset(oscBase, '_childChoices', { MODE = { UDP = true, TCP = true } })
+rawset(oscLine, '_choices', rawget(oscBase, '_childChoices'))
+local psn = obj('PSNProtocol', { NAME = 'PSNProtocol', IN = 'No', OUT = 'No', INTERFACE = '0.0', PREFERREDIP = '10.0.0.0/8' })
+local mvr = obj('MVRxchange', { NAME = 'MVRxchange', ENABLED = 'No', GROUPNAME = 'Default', INTERFACE = '1.1' })
+local dmxRemote = obj('DmxRemote', { NAME = 'House lights', NO = 1, ENABLED = 'Yes', TARGET = grandMaster, FADER = 'Master', KEY = '',
+  OUTFROM = 0, OUTTO = 100, TRIGGERON = 'BFFFFF', TRIGGEROFF = '3FFFFF', INFROM = '000000', INTO = 'FFFFFF', ADDRESS = '10.001', RESOLUTION = '8bit' })
+local dmxRemotes = obj('DmxRemotes', { NAME = 'DmxRemotes', ENABLED = 'Yes', FEEDBACKINPUT = 'No' }, { dmxRemote })
+rawset(dmxRemotes, '_childClass', 'DmxRemote')
+local midiRemotes = obj('MIDIRemotes', { NAME = 'MIDIRemotes', ENABLED = 'No', FEEDBACKINPUT = 'No' })
+local dcRemotes = obj('DCRemotes', { NAME = 'DCRemotes', ENABLED = 'No', FEEDBACKINPUT = 'No' })
+local remotesObject = obj('Remotes', { NAME = 'Remotes' }, { dcRemotes, midiRemotes, dmxRemotes },
+  { dcremotes = dcRemotes, midiremotes = midiRemotes, dmxremotes = dmxRemotes })
+local globalSettings = obj('GlobalSettings', { NAME = 'GlobalSettings', AUTOSAVEINTERVAL = '15 Minutes', AUTOSAVECOUNTDOWN = 'Autosave in 0:12:00',
+  ENUMSHOWFILENAMEWHENDESCRIPTIONCHANGES = 'No', EXPORTCACHEDOBJECTSONSHOWSAVE = 'No' })
+rawset(globalSettings, '_choices', { AUTOSAVEINTERVAL = { Off = true, ['5 Minutes'] = true, ['15 Minutes'] = true, ['30 Minutes'] = true } })
+local showMetaData = obj('ShowMetaData', { NAME = 'ShowMetaData', DESCRIPTION = '' })
+local showSettings = obj('ShowSettings', { NAME = 'ShowSettings' }, { globalSettings, showMetaData },
+  { globalsettings = globalSettings, showmetadata = showMetaData })
+showData._handles.oscbase = oscBase; showData._handles.psnprotocol = psn; showData._handles.mvrxchange = mvr
+showData._handles.remotes = remotesObject; showData._handles.showsettings = showSettings
+
+local artLine = obj('Art-Net-Data', { NAME = 'Art-Net-Data 1', NO = 1, ENABLED = 'Yes', MODE = 'Output Broadcast', LOCALUNIVERSE = 1, AMOUNT = 4,
+  NET = 0, ['ART-NETSUB-NET'] = 0, UNIVERSE = 0, ['ART-NETABSOLUTE'] = 0, SUBSCRIBEDNODES = 0, PACKETDELAY = '0.10ms', ENABLERDM = 'No' })
+local artData = obj('ArtNetDataCollect', { NAME = 'ArtNetDataCollect' }, { artLine })
+rawset(artData, '_childClass', 'Art-Net-Data')
+local artNodes = obj('ArtNetNodeCollect', { NAME = 'ArtNetNodeCollect' }, {
+  obj('ArtNetNode', { NAME = 'Node 1', NO = 1, IP = '2.0.0.50' }), obj('ArtNetNode', { NAME = 'Node 2', NO = 2, IP = '2.0.0.51' }) })
+local artNet = obj('ArtNet', { NAME = 'ArtNet', IN = 'No', OUT = 'Yes', INTERFACE = '2.1', SETUPMODE = 'No', OUTPUTDELAY = 'None',
+  PREFERREDIP = '2.0.0.101/8', BROADCASTTHRESHOLD = 'Default(5)', ARTPOLLRATE = 3 }, { artData, artNodes })
+local sacn = obj('sACN', { NAME = 'sACN', IN = 'No', OUT = 'No', INTERFACE = '2.1', SETUPMODE = 'No', OUTPUTDELAY = 'None', DATAVALID = 'Yes' },
+  { obj('sACNDataCollect', { NAME = 'sACNDataCollect' }), obj('sACNDiscoveryCollect', { NAME = 'sACNDiscoveryCollect' }) })
+local dmxProtocolsObject = obj('DMXProtocols', { NAME = 'DMXProtocols' }, { artNet, sacn }, { artnet = artNet, sacn = sacn })
+root._handles.deviceconfigurations = obj('DeviceConfigurations', { NAME = 'DeviceConfigurations' }, { dmxProtocolsObject }, { dmxprotocols = dmxProtocolsObject })
+
+-- Show files: what DirList gives (times on the console's own clock), and
+-- what the file system holds.
+local files = { ['/shows/Showfiles/Summer Tour.show'] = true, ['/shows/Showfiles/Winter Tour.show'] = true }
+function DirList(path)
+  local list = {}
+  for file in pairs(files) do
+    local folder, name = file:match('^(.*)/([^/]+)$')
+    if folder == path then list[#list + 1] = { name = name, size = 2048, time = 1797094822 } end
+  end
+  return list
+end
+function FileExists(path) return files[path] == true end
+function GetPathOverrideFor(kind, base) return (base == '' and '/shows' or base) .. '/' .. kind end
+os.remove = function(path) if not files[path] then return nil, 'no such file' end files[path] = nil; return true end
+function ObjectList(address) if address == 'Sequence 7' then return { running } end return {} end
+local indirect = {}
+function CmdIndirect(command) indirect[#indirect + 1] = command end
+driveCollect._kids[2]._props.PATH = '/Volumes/SHOW'
+
 -- grandMA3's globals, as far as the plugin uses them.
-Enums = { Roles = { Display = 1 }, PathType = { Library = 1 } }
+Enums = { Roles = { Display = 1 }, PathType = { Library = 1, Showfiles = 'Showfiles', Backupfiles = 'Backupfiles', DemoShowfiles = 'DemoShowfiles', TemplateShowfiles = 'TemplateShowfiles' } }
 -- As onPC on Windows answers; a console says Console and its model.
 HOST = { type = 'onPC', model = 'Undefined', os = 'Windows', root = 'C:/ProgramData/MALightingTechnology' }
 function HostType() return HOST.type end
@@ -694,6 +782,168 @@ check('system: drives', #body.drives == 2 and body.drives[1].name == 'Internal' 
 check('system: network', body.network.hostName == 'FOH' and body.network.sftp == true and body.network.ip == '192.168.1.20'
   and body.network.counts.console == 1 and body.network.counts.onPC == 1 and body.network.counts.pu == 0 and body.network.counts.node == 0
   and #body.network.stations == 2 and body.network.stations[1].type == 'Console' and body.network.stations[2].ip == nil, json(body.network))
+
+-- Network ----------------------------------------------------------------------
+
+T.state.allowed = { read = true, create = false, update = false, delete = false, playback = false }
+status, body = T.answer('GET', '/api/v1/network')
+check('network: its settings', status == 200 and body.hostName == 'FOH' and body.session == 'Summer Tour' and body.enableNetwork == true
+  and body.enableRemoteHid == false and body.masterPriority == 'Low' and body.sessionManager == true, json(body))
+check('network: sessions and stations', #body.sessions == 1 and body.sessions[1].name == 'Summer Tour@Local'
+  and #body.stations == 2 and body.stations[1].type == 'Console' and body.stations[1].session == 'Summer Tour' and body.stations[2].ip == nil, json(body))
+check('network: interfaces, with their addresses', #body.interfaces == 1 and body.interfaces[1].name == 'eth0' and body.interfaces[1].link == true
+  and body.interfaces[1].ips[1].ip == '192.168.1.20' and body.interfaces[1].speedMbs == 1000, json(body.interfaces))
+status, body = T.answer('PATCH', '/api/v1/network', '{"enableRemoteHid":true}')
+check('network: changing a setting needs updating allowed', status == 403, json(body))
+T.state.allowed.update = true
+status, body = T.answer('PATCH', '/api/v1/network', '{"enableRemoteHid":true,"masterPriority":"High"}')
+check('network: changing settings', status == 200 and manet._props.ENABLEREMOTEHID == 'Yes' and body.masterPriority == 'High', json(body))
+status, body = T.answer('PATCH', '/api/v1/network', '{"masterPriority":"Loud"}')
+check('network: a value grandMA3 won\'t take is refused', status == 400 and body.error:find('Loud') and manet._props.MASTERPRIORITY == 'High', json(body))
+status, body = T.answer('PATCH', '/api/v1/network', '{"hostName":"Other"}')
+check('network: a read-only one is refused', status == 400 and manet._props.HOSTNAME == 'FOH', json(body))
+status, body = T.answer('PATCH', '/api/v1/network', '{"session":"Winter Tour"}')
+check('network: changing session needs everything allowed', status == 403 and manet._props.SESSION == 'Summer Tour', json(body))
+T.state.allowed.create = true; T.state.allowed.delete = true
+status, body = T.answer('PATCH', '/api/v1/network', '{"session":"Winter Tour","enableNetwork":true}')
+check('network: joining a session, everything allowed', status == 200 and body.session == 'Winter Tour', json(body))
+manet._props.SESSION = 'Summer Tour'
+
+-- In & Out ---------------------------------------------------------------------
+
+T.state.allowed = { read = true, create = false, update = false, delete = false, playback = false }
+status, body = T.answer('GET', '/api/v1/inout')
+check('in & out: every section, with counts', status == 200 and body.osc.enableInput == true and body.osc.linesCount == 1
+  and body.psn.systemsCount == 0 and body.mvrxchange.groupName == 'Default' and body.remotes.dmx.remotesCount == 1
+  and body.remotes.midi.enabled == false, json(body))
+status, body = T.answer('GET', '/api/v1/inout/osc')
+check('osc: settings and lines', status == 200 and body.enableOutput == false and body.preferredIp == '192.168.1.1/24'
+  and #body.lines == 1 and body.lines[1].port == 8000 and body.lines[1].send == true and body.lines[1].prefix == nil, json(body))
+status, body = T.answer('GET', '/api/v1/inout/osc/1')
+check('osc: one line', status == 200 and body.no == 1 and body.name == 'Show control' and body.destinationIp == '192.168.1.50', json(body))
+status, body = T.answer('GET', '/api/v1/inout/osc/9')
+check('osc: a line not there is 404', status == 404, json(body))
+status, body = T.answer('POST', '/api/v1/inout/osc', '{"port":9000}')
+check('osc: adding a line needs creating allowed', status == 403 and #oscBase._kids == 1, json(body))
+T.state.allowed.create = true
+status, body = T.answer('POST', '/api/v1/inout/osc', '{"name":"Lighting desk","mode":"TCP","port":9000,"destinationIp":"10.0.0.5","send":true}')
+check('osc: adding a line, set as sent', status == 200 and body.no == 2 and body.name == 'Lighting desk' and body.mode == 'TCP'
+  and body.port == 9000 and oscBase._kids[2]._props.SEND == 'Yes', json(body))
+status, body = T.answer('POST', '/api/v1/inout/osc', '{"name":"Broken","mode":"Carrier pigeon"}')
+check('osc: a line grandMA3 won\'t take is not added', status == 400 and #oscBase._kids == 2 and body.error:find('Carrier pigeon'), json(body))
+status, body = T.answer('POST', '/api/v1/inout/osc', '{"prot":9000}')
+check('osc: a field it hasn\'t got is refused, and nothing added', status == 400 and #oscBase._kids == 2 and body.error == 'An OSC line has no prot', json(body))
+status, body = T.answer('POST', '/api/v1/inout/osc', '{"port":"nine thousand"}')
+check('osc: a number has to be one', status == 400 and body.error == 'port is a number', json(body))
+T.state.allowed.update = true
+status, body = T.answer('PATCH', '/api/v1/inout/osc/2', '{"port":9001,"receive":true}')
+check('osc: changing a line', status == 200 and body.port == 9001 and body.receive == true, json(body))
+status, body = T.answer('PATCH', '/api/v1/inout/osc/2', '{"receive":"yes"}')
+check('osc: true or false has to be one', status == 400 and body.error == 'receive is true or false', json(body))
+status, body = T.answer('PATCH', '/api/v1/inout/osc', '{"enableOutput":true}')
+check('osc: changing its settings', status == 200 and body.enableOutput == true and oscBase._props.ENABLEOUTPUT == 'Yes', json(body))
+status, body = T.answer('DELETE', '/api/v1/inout/osc/2')
+check('osc: deleting a line needs deleting allowed', status == 403 and #oscBase._kids == 2, json(body))
+T.state.allowed.delete = true
+status, body = T.answer('DELETE', '/api/v1/inout/osc/2')
+check('osc: deleting a line says what it was', status == 200 and #oscBase._kids == 1 and body.deleted.name == 'Lighting desk', json(body))
+status, body = T.answer('GET', '/api/v1/inout/mvrxchange')
+check('mvr-xchange: settings, and no list', status == 200 and body.enabled == false and body.lines == nil, json(body))
+status, body = T.answer('POST', '/api/v1/inout/mvrxchange', '{}')
+check('mvr-xchange: has nothing to add', status == 404, json(body))
+status, body = T.answer('GET', '/api/v1/inout/smoke')
+check('in & out: a section it hasn\'t got is 404', status == 404, json(body))
+
+status, body = T.answer('GET', '/api/v1/inout/remotes')
+check('remotes: every kind', status == 200 and #body.dmx.remotes == 1 and #body.midi.remotes == 0 and body.dc.enabled == false, json(body))
+status, body = T.answer('GET', '/api/v1/inout/remotes/dmx/1')
+check('remotes: one, with its target', status == 200 and body.name == 'House lights' and body.address == '10.001'
+  and body.target.class == 'MasterGrand' and body.target.address == 'Master 2.1' and body.triggerOn == 'BFFFFF', json(body))
+status, body = T.answer('POST', '/api/v1/inout/remotes/dmx', '{"name":"Song fader","target":"Sequence 7","address":"10.002"}')
+check('remotes: adding one aimed at an object by its address', status == 200 and body.no == 2 and body.target.no == 7
+  and dmxRemotes._kids[2]._props.TARGET == running, json(body))
+status, body = T.answer('PATCH', '/api/v1/inout/remotes/dmx/2', '{"target":"Sequence 99"}')
+check('remotes: an address to nothing is refused', status == 400 and body.error == 'Nothing at Sequence 99 for target', json(body))
+status, body = T.answer('PATCH', '/api/v1/inout/remotes/dmx/2', '{"target":""}')
+check('remotes: "" aims it at nothing', status == 200 and body.target == nil and dmxRemotes._kids[2]._props.TARGET == nil, json(body))
+status, body = T.answer('DELETE', '/api/v1/inout/remotes/dmx/2')
+check('remotes: deleting one', status == 200 and #dmxRemotes._kids == 1, json(body))
+status, body = T.answer('GET', '/api/v1/inout/remotes/smoke')
+check('remotes: a kind it hasn\'t got is 404', status == 404, json(body))
+
+-- DMX Protocols ----------------------------------------------------------------
+
+status, body = T.answer('GET', '/api/v1/dmxprotocols')
+check('dmx protocols: both, with counts', status == 200 and body.artnet.enableOutput == true and body.artnet.lineCount == 1
+  and body.artnet.nodeCount == 2 and body.sacn.dataValid == true and body.sacn.lineCount == 0 and body.artnet.lines == nil, json(body))
+status, body = T.answer('GET', '/api/v1/dmxprotocols/artnet')
+check('art-net: settings, lines and nodes', status == 200 and body.artPollRate == 3 and #body.lines == 1 and body.lines[1].amount == 4
+  and body.lines[1].mode == 'Output Broadcast' and #body.nodes == 2 and body.nodes[1].properties.IP == '2.0.0.50', json(body))
+status, body = T.answer('POST', '/api/v1/dmxprotocols/artnet', '{"localUniverse":5,"amount":2,"subNet":1,"universe":3,"enabled":true}')
+check('art-net: adding a line', status == 200 and body.no == 2 and body.localUniverse == 5 and body.subNet == 1
+  and artData._kids[2]._props['ART-NETSUB-NET'] == '1', json(body))
+status, body = T.answer('PATCH', '/api/v1/dmxprotocols/artnet/2', '{"subscribedNodes":3}')
+check('art-net: a read-only field is refused', status == 400 and body.error == 'subscribedNodes can\'t be changed', json(body))
+status, body = T.answer('DELETE', '/api/v1/dmxprotocols/artnet/2')
+check('art-net: deleting a line', status == 200 and #artData._kids == 1, json(body))
+status, body = T.answer('PATCH', '/api/v1/dmxprotocols/sacn', '{"enableInput":true}')
+check('sacn: changing its settings', status == 200 and body.enableInput == true and sacn._props.IN == 'Yes', json(body))
+status, body = T.answer('DELETE', '/api/v1/dmxprotocols/artnet/nodes')
+check('art-net: forgetting its nodes', status == 200 and body.deleted == 2 and #artNodes._kids == 0, json(body))
+status, body = T.answer('GET', '/api/v1/dmxprotocols/dmx512')
+check('dmx protocols: one it hasn\'t got is 404', status == 404, json(body))
+
+-- Backup -----------------------------------------------------------------------
+
+status, body = T.answer('GET', '/api/v1/backup')
+check('backup: the show, autosave and drives', status == 200 and body.show == 'Summer Tour' and body.autosaveInterval == '15 Minutes'
+  and body.exportMedia == false and #body.drives == 2 and body.description == nil, json(body))
+status, body = T.answer('PATCH', '/api/v1/backup', '{"description":"Arena version","autosaveInterval":"5 Minutes"}')
+check('backup: changing description and autosave', status == 200 and body.description == 'Arena version' and body.autosaveInterval == '5 Minutes', json(body))
+status, body = T.answer('PATCH', '/api/v1/backup', '{"autosaveInterval":"Hourly"}')
+check('backup: an interval grandMA3 won\'t take is refused', status == 400 and globalSettings._props.AUTOSAVEINTERVAL == '5 Minutes', json(body))
+status, body = T.answer('PATCH', '/api/v1/backup', '{"description":"Not this","autosave":"Off"}')
+check('backup: a field it hasn\'t got changes nothing', status == 400 and showMetaData._props.DESCRIPTION == 'Arena version', json(body))
+status, body = T.answer('GET', '/api/v1/backup/shows')
+check('backup: the show files, the one loaded marked', status == 200 and body.folder == 'shows' and body.drive.no == 1 and #body.shows == 2
+  and body.shows[1].name == 'Summer Tour' and body.shows[1].current == true and body.shows[2].current == nil
+  and body.shows[1].sizeBytes == 2048 and body.shows[1].modified == '2026-12-12T17:00:22', json(body))
+status, body = T.answer('GET', '/api/v1/backup/shows?folder=backups&drive=2')
+check('backup: another folder on another drive', status == 200 and body.path == '/Volumes/SHOW/Backupfiles' and #body.shows == 0, json(body))
+status, body = T.answer('GET', '/api/v1/backup/shows?folder=attic')
+check('backup: a folder it hasn\'t got is refused', status == 400, json(body))
+status, body = T.answer('POST', '/api/v1/backup/shows', '{"name":"Summer Tour v2"}')
+check('backup: saving as another name, without being asked', status == 200 and commands[#commands] == 'SaveShow "Summer Tour v2" /NoConfirm', json(body))
+status, body = T.answer('POST', '/api/v1/backup/shows')
+check('backup: saving the show as it is', status == 200 and commands[#commands] == 'SaveShow', json(body))
+status, body = T.answer('POST', '/api/v1/backup/shows', '{"name":"../escape"}')
+check('backup: a name with a slash is refused', status == 400, json(body))
+status, body = T.answer('DELETE', '/api/v1/backup/shows/Summer%20Tour')
+check('backup: the show loaded can\'t be deleted', status == 400 and files['/shows/Showfiles/Summer Tour.show'], json(body))
+status, body = T.answer('DELETE', '/api/v1/backup/shows/Winter%20Tour')
+check('backup: deleting a show file', status == 200 and body.deleted == 'Winter Tour' and not files['/shows/Showfiles/Winter Tour.show'], json(body))
+status, body = T.answer('DELETE', '/api/v1/backup/shows/Winter%20Tour')
+check('backup: a show not there is 404', status == 404, json(body))
+T.state.allowed.delete = false
+files['/shows/Showfiles/Winter Tour.show'] = true
+status, body = T.answer('POST', '/api/v1/backup/shows/Winter%20Tour/load')
+check('backup: loading needs everything allowed', status == 403 and #indirect == 0, json(body))
+T.state.allowed.delete = true
+status, body = T.answer('POST', '/api/v1/backup/shows/Winter%20Tour/load', '{"with":["outputStations"]}')
+check('backup: loading saves this one first, then loads without asking', status == 200 and commands[#commands] == 'SaveShow' and body.saved == true
+  and indirect[#indirect] == 'LoadShow "/shows/Showfiles/Winter Tour.show" /OutputStations /NoConfirm', json(body))
+local before = #commands
+status, body = T.answer('POST', '/api/v1/backup/newshow', '{"name":"Autumn Tour","save":false}')
+check('backup: a new show, not saving this one', status == 200 and #commands == before and body.saved == false
+  and indirect[#indirect] == 'NewShow "Autumn Tour" /NoConfirm', json(body))
+status, body = T.answer('POST', '/api/v1/backup/shows/Winter%20Tour/load', '{"with":["everything"]}')
+check('backup: a part it can\'t load is refused', status == 400, json(body))
+
+-- A timecode whose readout is in seconds shows its cursor in seconds.
+timecode._props.FRAMEREADOUT = '<Seconds>'; timecode._props.CURSOR = '1m02.50'
+status, body = T.answer('GET', '/api/v1/timecodes/5')
+check('a timecode\'s cursor, read out in seconds', status == 200 and body.cursorSeconds == 62.5, json(body))
+timecode._props.FRAMEREADOUT = 'S1<30 fps>'; timecode._props.CURSOR = '1m2:15'
 
 status, body = T.answer('PUT', '/api/v1/info')
 check('a method a path has not got is 405', status == 405)
